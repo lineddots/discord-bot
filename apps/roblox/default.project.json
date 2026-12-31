@@ -1,0 +1,27 @@
+{
+  "name": "roblox-discord-link",
+  "tree": {
+    "$className": "DataModel",
+    "ServerScriptService": {
+      "$className": "ServerScriptService",
+      "LinkServer": {
+        "$path": "src/ServerScriptService/LinkServer.server.lua"
+      },
+      "Hmac": {
+        "$path": "src/ServerScriptService/Hmac.lua"
+      }
+    },
+    "StarterGui": {
+      "$className": "StarterGui",
+      "LinkGui": {
+        "$path": "src/StarterGui/LinkGui.client.lua"
+      }
+    },
+    "ReplicatedStorage": {
+      "$className": "ReplicatedStorage"
+    },
+    "Workspace": {
+      "$className": "Workspace"
+    }
+  }
+}

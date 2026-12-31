@@ -1,0 +1,46 @@
+// Roblox <-> Discord account linking database schema.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum CodeDirection {
+  DISCORD_TO_ROBLOX
+  ROBLOX_TO_DISCORD
+}
+
+/// One Roblox account per Discord account, and one Discord account per Roblox account.
+model AccountLink {
+  id              String   @id @default(cuid())
+  discordUserId   String   @unique
+  discordUsername String?
+  robloxUserId    String   @unique
+  robloxUsername  String
+  linkedAt        DateTime @default(now())
+
+  @@map("account_links")
+}
+
+/// Temporary one-time linking code. Only the SHA-256 hash of the code is stored.
+model VerificationCode {
+  id              String        @id @default(cuid())
+  codeHash        String        @unique
+  direction       CodeDirection
+  discordUserId   String?
+  discordUsername String?
+  robloxUserId    String?
+  robloxUsername  String?
+  expiresAt       DateTime
+  usedAt          DateTime?
+  createdAt       DateTime      @default(now())
+
+  @@index([discordUserId])
+  @@index([robloxUserId])
+  @@index([expiresAt])
+  @@map("verification_codes")
+}
