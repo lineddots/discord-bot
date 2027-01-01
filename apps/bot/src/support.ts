@@ -4,6 +4,7 @@ import {
   ButtonStyle,
   EmbedBuilder,
   PermissionFlagsBits,
+  type ChannelType,
   type Client,
   type MessageCreateOptions,
 } from 'discord.js';
@@ -24,11 +25,26 @@ export function getSupportStaffRoleId(env: NodeJS.ProcessEnv = process.env): str
   return value && SNOWFLAKE.test(value) ? value : null;
 }
 
-/** The part of a text channel that report commands need. */
+export interface SupportThread {
+  id: string;
+  send(options: MessageCreateOptions): Promise<unknown>;
+  members?: { add(userId: string): Promise<unknown> };
+}
+
+/** The part of a text channel that report commands and ticket threads need. */
 export interface SupportChannel {
+  id?: string;
   isTextBased(): boolean;
   isDMBased?(): boolean;
   send(options: MessageCreateOptions): Promise<unknown>;
+  threads?: {
+    create(options: {
+      name: string;
+      type?: ChannelType;
+      autoArchiveDuration?: number;
+      reason?: string;
+    }): Promise<SupportThread>;
+  };
 }
 
 export async function getSupportChannel(client: Client, logger?: Logger): Promise<SupportChannel> {
@@ -191,6 +207,49 @@ export function buildAppealComponents(report: StoredReport): ActionRowBuilder<Bu
       .setCustomId(`support:appeal:deny:${report.id}`)
       .setLabel('Deny appeal')
       .setStyle(ButtonStyle.Danger),
+  );
+  return [row];
+}
+
+/** Panel posted in the support channel. The buttons open ticket forms. */
+export function buildSupportPanelEmbed(): EmbedBuilder {
+  return new EmbedBuilder()
+    .setColor(COLORS.brand)
+    .setTitle('Support')
+    .setDescription(
+      'Choose an option below to open a ticket. You can report a bug, report a player, or appeal a ban. Staff will see your ticket in a new thread.',
+    );
+}
+
+export function buildSupportPanelComponents(): ActionRowBuilder<ButtonBuilder>[] {
+  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId('support:new:bug').setLabel('Report a bug').setStyle(ButtonStyle.Primary),
+    new ButtonBuilder().setCustomId('support:new:player').setLabel('Report a player').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('support:new:appeal').setLabel('Ban appeal').setStyle(ButtonStyle.Danger),
+  );
+  return [row];
+}
+
+/** Buttons under a ticket message: appeal decision buttons plus Close ticket. */
+export function buildTicketComponents(report: StoredReport): ActionRowBuilder<ButtonBuilder>[] {
+  const row = new ActionRowBuilder<ButtonBuilder>();
+  if (report.type === 'APPEAL' && report.status === 'OPEN') {
+    row.addComponents(
+      new ButtonBuilder()
+        .setCustomId(`support:appeal:approve:${report.id}`)
+        .setLabel('Approve appeal')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`support:appeal:deny:${report.id}`)
+        .setLabel('Deny appeal')
+        .setStyle(ButtonStyle.Danger),
+    );
+  }
+  row.addComponents(
+    new ButtonBuilder()
+      .setCustomId(`support:ticket:close:${report.id}`)
+      .setLabel('Close ticket')
+      .setStyle(ButtonStyle.Secondary),
   );
   return [row];
 }

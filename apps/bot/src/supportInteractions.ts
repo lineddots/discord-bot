@@ -1,62 +1,332 @@
-import type { ButtonInteraction } from 'discord.js';
-import { LinkError, errorToLog, resolveAppeal } from '@linkbot/shared';
+import {
+  ActionRowBuilder,
+  ChannelType,
+  MessageFlags,
+  ModalBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  type ButtonInteraction,
+  type EmbedBuilder,
+  type ModalSubmitInteraction,
+} from 'discord.js';
+import {
+  LinkError,
+  createBanAppeal,
+  createBugReport,
+  createPlayerReport,
+  errorToLog,
+  getReportById,
+  resolveAppeal,
+  type StoredReport,
+} from '@linkbot/shared';
 import { ephemeralMessage } from './commands/ui.js';
 import { logger } from './logger.js';
 import { store } from './store.js';
 import {
   buildAppealComponents,
   buildAppealEmbed,
+  buildBugReportEmbed,
+  buildPlayerReportEmbed,
+  buildTicketComponents,
+  getSupportChannel,
+  isSupportStaff,
   notifyReporterByDm,
   requireSupportStaff,
+  type SupportChannel,
 } from './support.js';
 
 const log = logger.child('support');
 
 const APPEAL_BUTTON = /^support:appeal:(approve|deny):([0-9a-f-]{36})$/;
+const NEW_TICKET_BUTTON = /^support:new:(bug|player|appeal)$/;
+const MODAL_SUBMIT = /^support:modal:(bug|player|appeal)$/;
+const CLOSE_TICKET_BUTTON = /^support:ticket:close:([0-9a-f-]{36})$/;
 
-/** Handle Approve / Deny buttons on ban appeal posts in the support channel. */
+type TicketKind = 'bug' | 'player' | 'appeal';
+
+interface ReplyCapable {
+  deferred: boolean;
+  replied: boolean;
+  reply(options: unknown): Promise<unknown>;
+  followUp(options: unknown): Promise<unknown>;
+  editReply(options: unknown): Promise<unknown>;
+}
+
+async function replyWithError(interaction: ButtonInteraction | ModalSubmitInteraction, error: unknown): Promise<void> {
+  const message = error instanceof LinkError ? error.message : 'Something went wrong. Try again later.';
+  if (!(error instanceof LinkError)) log.error('Support interaction failed', errorToLog(error));
+
+  const target = interaction as unknown as ReplyCapable;
+  try {
+    if (target.deferred) {
+      await target.editReply({ content: message, allowedMentions: { parse: [] } });
+    } else if (target.replied) {
+      await target.followUp(ephemeralMessage(message));
+    } else {
+      await target.reply(ephemeralMessage(message));
+    }
+  } catch {
+    // The interaction is no longer valid; nothing else to do.
+  }
+}
+
+function ticketName(report: StoredReport): string {
+  const base = report.type === 'BUG' ? 'bug' : report.type === 'PLAYER' ? 'player-report' : 'ban-appeal';
+  const who = (report.type === 'PLAYER' ? report.robloxUsername : report.discordUsername) ?? '';
+  const clean = who
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return `${base}${clean ? `-${clean}` : ''}`.slice(0, 100);
+}
+
+/**
+ * Post the ticket message in a new public thread when the channel supports
+ * threads. If thread creation fails, post in the support channel instead.
+ */
+async function postTicket(channel: SupportChannel, report: StoredReport, embed: EmbedBuilder): Promise<string | null> {
+  let target: { send: SupportChannel['send'] } = channel;
+  let threadId: string | null = null;
+
+  if (channel.threads?.create) {
+    try {
+      const thread = await channel.threads.create({
+        name: ticketName(report),
+        type: ChannelType.PublicThread,
+        autoArchiveDuration: 1440,
+        reason: `Support ticket ${report.id}`,
+      });
+      threadId = thread.id;
+      if (thread.members) {
+        try {
+          await thread.members.add(report.discordUserId);
+        } catch (error) {
+          log.warn('Could not add the reporter to the ticket thread', errorToLog(error));
+        }
+      }
+      target = thread;
+    } catch (error) {
+      log.warn('Could not create support thread; posting in the support channel', errorToLog(error));
+      target = channel;
+      threadId = null;
+    }
+  }
+
+  await target.send({
+    embeds: [embed],
+    components: buildTicketComponents(report),
+    allowedMentions: { parse: [] },
+  });
+  return threadId;
+}
+
+function openTicketModal(interaction: ButtonInteraction, kind: TicketKind): Promise<void> {
+  const modal = new ModalBuilder().setCustomId(`support:modal:${kind}`);
+
+  if (kind === 'bug') {
+    modal.setTitle('Report a bug');
+    modal.addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('details')
+          .setLabel('What went wrong?')
+          .setStyle(TextInputStyle.Paragraph)
+          .setPlaceholder('Describe the bug and what you were doing.')
+          .setMaxLength(1000)
+          .setRequired(true),
+      ),
+    );
+  } else if (kind === 'player') {
+    modal.setTitle('Report a player');
+    modal.addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('player')
+          .setLabel('Roblox username or User ID')
+          .setStyle(TextInputStyle.Short)
+          .setMaxLength(50)
+          .setRequired(true),
+      ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('reason')
+          .setLabel('What did the player do?')
+          .setStyle(TextInputStyle.Paragraph)
+          .setMaxLength(1000)
+          .setRequired(true),
+      ),
+    );
+  } else {
+    modal.setTitle('Ban appeal');
+    modal.addComponents(
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder()
+          .setCustomId('reason')
+          .setLabel('Why should the ban be removed?')
+          .setStyle(TextInputStyle.Paragraph)
+          .setPlaceholder('Link your Roblox account first with /link or /verify.')
+          .setMaxLength(1000)
+          .setRequired(true),
+      ),
+    );
+  }
+
+  return interaction.showModal(modal);
+}
+
+async function closeTicket(interaction: ButtonInteraction, reportId: string): Promise<void> {
+  const report = await getReportById(store, reportId);
+  if (!report) throw new LinkError('INVALID_INPUT', { message: 'Ticket not found.' });
+  if (!isSupportStaff(interaction) && interaction.user.id !== report.discordUserId) {
+    throw new LinkError('FORBIDDEN', { message: 'Only support staff or the ticket owner can close this ticket.' });
+  }
+
+  await interaction.reply(ephemeralMessage('Ticket closed.'));
+
+  const channel = interaction.channel as unknown as {
+    isThread?: () => boolean;
+    setLocked?: (locked: boolean) => Promise<unknown>;
+    setArchived?: (archived: boolean) => Promise<unknown>;
+  } | null;
+
+  if (channel?.isThread?.()) {
+    try {
+      await channel.setLocked?.(true);
+    } catch (error) {
+      log.warn('Could not lock the ticket thread', errorToLog(error));
+    }
+    try {
+      await channel.setArchived?.(true);
+    } catch (error) {
+      log.warn('Could not archive the ticket thread', errorToLog(error));
+    }
+  }
+}
+
+async function handleAppealDecision(interaction: ButtonInteraction, decision: 'APPROVE' | 'DENY', reportId: string): Promise<void> {
+  requireSupportStaff(interaction);
+
+  const { report } = await resolveAppeal(store, {
+    reportId,
+    decision,
+    resolvedByDiscordUserId: interaction.user.id,
+  });
+
+  await interaction.update({
+    embeds: [buildAppealEmbed(report)],
+    components: buildAppealComponents(report),
+  });
+
+  const approved = decision === 'APPROVE';
+  const robloxLabel = report.robloxUsername ?? report.robloxUserId ?? 'your Roblox account';
+  const content = approved
+    ? `Your ban appeal was approved. The ban on Roblox account ${robloxLabel} is lifted. You can play again.`
+    : `Your ban appeal was denied. Staff reviewed your appeal and kept the ban on Roblox account ${robloxLabel}.`;
+  void notifyReporterByDm(interaction.client, report, content, log);
+
+  log.info('Appeal resolved', { reportId, decision, staffUserId: interaction.user.id });
+}
+
+/** Handle panel buttons, appeal buttons and ticket Close buttons. */
 export async function handleSupportButton(interaction: ButtonInteraction): Promise<void> {
-  const match = APPEAL_BUTTON.exec(interaction.customId);
+  try {
+    const appeal = APPEAL_BUTTON.exec(interaction.customId);
+    if (appeal) {
+      await handleAppealDecision(interaction, appeal[1] === 'approve' ? 'APPROVE' : 'DENY', appeal[2]!);
+      return;
+    }
+
+    const newTicket = NEW_TICKET_BUTTON.exec(interaction.customId);
+    if (newTicket) {
+      await openTicketModal(interaction, newTicket[1] as TicketKind);
+      return;
+    }
+
+    const close = CLOSE_TICKET_BUTTON.exec(interaction.customId);
+    if (close) {
+      await closeTicket(interaction, close[1]!);
+    }
+  } catch (error) {
+    await replyWithError(interaction, error);
+  }
+}
+
+/** Handle the ticket forms opened from the support panel buttons. */
+export async function handleSupportModal(interaction: ModalSubmitInteraction): Promise<void> {
+  const match = MODAL_SUBMIT.exec(interaction.customId);
   if (!match) return;
 
-  const decision = match[1] === 'approve' ? 'APPROVE' : 'DENY';
-  const reportId = match[2]!;
+  const kind = match[1] as TicketKind;
 
   try {
-    requireSupportStaff(interaction);
+    const fields = interaction.fields;
+    let details = '';
 
-    const { report } = await resolveAppeal(store, {
-      reportId,
-      decision,
-      resolvedByDiscordUserId: interaction.user.id,
-    });
-
-    await interaction.update({
-      embeds: [buildAppealEmbed(report)],
-      components: buildAppealComponents(report),
-    });
-
-    const approved = decision === 'APPROVE';
-    const robloxLabel = report.robloxUsername ?? report.robloxUserId ?? 'your Roblox account';
-    const content = approved
-      ? `Your ban appeal was approved. The ban on Roblox account ${robloxLabel} is lifted. You can play again.`
-      : `Your ban appeal was denied. Staff reviewed your appeal and kept the ban on Roblox account ${robloxLabel}.`;
-    void notifyReporterByDm(interaction.client, report, content, log);
-
-    log.info('Appeal resolved', { reportId, decision, staffUserId: interaction.user.id });
-  } catch (error) {
-    const message = error instanceof LinkError ? error.message : 'Something went wrong. Try again later.';
-    if (!(error instanceof LinkError)) log.error('Support button failed', errorToLog(error));
-
-    try {
-      const payload = ephemeralMessage(message);
-      if (interaction.replied || interaction.deferred) {
-        await interaction.followUp(payload);
-      } else {
-        await interaction.reply(payload);
+    if (kind === 'bug') {
+      details = fields.getTextInputValue('details').trim();
+      if (details.length < 10) {
+        throw new LinkError('INVALID_INPUT', { message: 'Add more detail to the bug report (at least 10 characters).' });
       }
-    } catch {
-      // The interaction is no longer valid; nothing else to do.
+    } else if (kind === 'player') {
+      details = fields.getTextInputValue('reason').trim();
+      if (details.length < 5) {
+        throw new LinkError('INVALID_INPUT', { message: 'Add more detail to the player report (at least 5 characters).' });
+      }
+      if (!fields.getTextInputValue('player').trim()) {
+        throw new LinkError('INVALID_INPUT', { message: 'Enter the Roblox username or User ID of the player.' });
+      }
+    } else {
+      details = fields.getTextInputValue('reason').trim();
+      if (details.length < 10) {
+        throw new LinkError('INVALID_INPUT', { message: 'Explain your appeal with at least 10 characters.' });
+      }
     }
+
+    const channel = await getSupportChannel(interaction.client, log);
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const base = {
+      discordUserId: interaction.user.id,
+      discordUsername: interaction.user.username,
+      details,
+    };
+
+    let report: StoredReport;
+    let embed: EmbedBuilder;
+
+    if (kind === 'bug') {
+      report = await createBugReport(store, base);
+      embed = buildBugReportEmbed(report);
+      log.info('Created bug ticket', { reportId: report.id, discordUserId: interaction.user.id });
+    } else if (kind === 'player') {
+      const player = fields.getTextInputValue('player').trim();
+      const created = await createPlayerReport(store, { ...base, player });
+      report = created.report;
+      embed = buildPlayerReportEmbed(report, created.visit.lastSeenAt.toISOString());
+      log.info('Created player-report ticket', {
+        reportId: report.id,
+        discordUserId: interaction.user.id,
+        robloxUserId: report.robloxUserId,
+      });
+    } else {
+      const created = await createBanAppeal(store, base);
+      report = created.report;
+      embed = buildAppealEmbed(report);
+      log.info('Created ban-appeal ticket', {
+        reportId: report.id,
+        discordUserId: interaction.user.id,
+        robloxUserId: report.robloxUserId,
+      });
+    }
+
+    const threadId = await postTicket(channel, report, embed);
+    const where = threadId ? ` in <#${threadId}>` : ' in the support channel';
+    await interaction.editReply({
+      content: `Ticket created${where}. Staff will reply in the ticket.`,
+      allowedMentions: { parse: [] },
+    });
+  } catch (error) {
+    await replyWithError(interaction, error);
   }
 }

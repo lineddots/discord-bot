@@ -5,7 +5,7 @@ import { loadBotConfig } from './config.js';
 import { startNotifyServer } from './notifyServer.js';
 import { pendingLinks } from './pendingLinks.js';
 import { registerCommands } from './registerCommands.js';
-import { handleSupportButton } from './supportInteractions.js';
+import { handleSupportButton, handleSupportModal } from './supportInteractions.js';
 
 const logger = createLogger('bot');
 
@@ -58,6 +58,12 @@ async function main(): Promise<void> {
     if (interaction.isButton()) {
       void handleSupportButton(interaction).catch((error: unknown) => {
         logger.error('Unhandled support button error', errorToLog(error));
+      });
+      return;
+    }
+    if (interaction.isModalSubmit()) {
+      void handleSupportModal(interaction).catch((error: unknown) => {
+        logger.error('Unhandled support modal error', errorToLog(error));
       });
     }
   });

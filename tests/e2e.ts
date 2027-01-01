@@ -19,7 +19,14 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { EmbedBuilder, MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type MessageCreateOptions } from 'discord.js';
+import {
+  EmbedBuilder,
+  MessageFlags,
+  type ButtonInteraction,
+  type ChatInputCommandInteraction,
+  type MessageCreateOptions,
+  type ModalSubmitInteraction,
+} from 'discord.js';
 import {
   buildRobloxSignature,
   createLogger,
@@ -37,7 +44,7 @@ import { linkCodeLimiter, verifyAttemptLimiter } from '../apps/bot/src/limiters.
 import { pendingLinks } from '../apps/bot/src/pendingLinks.js';
 import { startNotifyServer, type NotifyServer } from '../apps/bot/src/notifyServer.js';
 import type { NotifyClient } from '../apps/bot/src/notifications.js';
-import { handleSupportButton } from '../apps/bot/src/supportInteractions.js';
+import { handleSupportButton, handleSupportModal } from '../apps/bot/src/supportInteractions.js';
 
 let fakeDiscordClient: unknown = null;
 
@@ -243,10 +250,45 @@ interface ButtonUpdatePayload {
   components?: unknown[];
 }
 
+class FakeModalInteraction {
+  readonly customId: string;
+  readonly user: { id: string; username: string };
+  readonly client = fakeDiscordClient;
+  readonly fields: { getTextInputValue(name: string): string };
+  readonly edits: ReplyPayload[] = [];
+  readonly replies: ReplyPayload[] = [];
+  replied = false;
+  deferred = false;
+
+  constructor(customId: string, user: { id: string; username: string }, values: Record<string, string>) {
+    this.customId = customId;
+    this.user = user;
+    this.fields = { getTextInputValue: (name) => values[name] ?? '' };
+  }
+
+  async deferReply(): Promise<void> {
+    this.deferred = true;
+  }
+
+  async editReply(payload: ReplyPayload): Promise<void> {
+    this.edits.push(payload);
+  }
+
+  async reply(payload: ReplyPayload): Promise<void> {
+    this.replies.push(payload);
+    this.replied = true;
+  }
+
+  async followUp(payload: ReplyPayload): Promise<void> {
+    this.replies.push(payload);
+  }
+}
+
 class FakeButtonInteraction {
   readonly customId: string;
   readonly user: { id: string; username: string };
   readonly client = fakeDiscordClient;
+  readonly channel = null;
   readonly memberPermissions: { has(flag: bigint): boolean };
   readonly member = { roles: [] as string[] };
   readonly updates: ButtonUpdatePayload[] = [];
@@ -385,12 +427,29 @@ async function main(): Promise<void> {
   process.env.SUPPORT_CHANNEL_ID = supportChannelId;
   delete process.env.SUPPORT_STAFF_ROLE_ID;
   const supportMessages: { channelId: string; payload: { embeds?: unknown[]; components?: unknown[] } }[] = [];
+  const threadMessages: { threadId: string; name: string; payload: { embeds?: unknown[]; components?: unknown[] } }[] = [];
+  let threadCounter = 0;
   const fakeSupportChannel = {
+    id: supportChannelId,
     isTextBased: () => true,
     isDMBased: () => false,
     send: async (payload: { embeds?: unknown[]; components?: unknown[] }) => {
       supportMessages.push({ channelId: supportChannelId, payload });
       return { id: 'support-message' };
+    },
+    threads: {
+      create: async (options: { name: string }) => {
+        threadCounter += 1;
+        const threadId = `90000000000000000${threadCounter}`;
+        return {
+          id: threadId,
+          send: async (payload: { embeds?: unknown[]; components?: unknown[] }) => {
+            threadMessages.push({ threadId, name: options.name, payload });
+            return { id: 'thread-message' };
+          },
+          members: { add: async () => ({}) },
+        };
+      },
     },
   };
   const fakeClient = {
@@ -476,9 +535,21 @@ async function main(): Promise<void> {
     // 1. Command definitions
     // =======================================================================
 
-    await step('slash commands: all ten commands are registered with the right options', () => {
+    await step('slash commands: all eleven commands are registered with the right options', () => {
       const names = commands.map((command) => command.data.name).sort();
-      assert.deepEqual(names, ['appeal', 'ban', 'link', 'linkstatus', 'report', 'roblox', 'unban', 'unlink', 'verify', 'whois']);
+      assert.deepEqual(names, [
+        'appeal',
+        'ban',
+        'link',
+        'linkstatus',
+        'report',
+        'roblox',
+        'support-panel',
+        'unban',
+        'unlink',
+        'verify',
+        'whois',
+      ]);
 
       const verifyJson = commandMap.get('verify')!.data.toJSON() as { options?: { name: string; required?: boolean }[] };
       assert.equal(verifyJson.options?.[0]?.name, 'code');
@@ -1290,6 +1361,57 @@ async function main(): Promise<void> {
       await new Promise((resolve) => setTimeout(resolve, 50));
       assert.equal(dmsFor(U.one).length, dmsBefore + 1, 'the player gets a DM about the decision');
       assert.match(payloadText(dmsFor(U.one).at(-1)), /ban appeal was approved/i);
+    });
+
+    await step('Support: /support-panel posts the ticket panel with three buttons', async () => {
+      const denied = await runCommand('support-panel', U.reporter, 'reporter');
+      assert.match(lastReplyText(denied), /Only support staff can do that/i);
+
+      const before = supportMessages.length;
+      const interaction = await runCommand('support-panel', U.staff, 'staff', { permissions: { has: () => true } });
+      assert.match(lastReplyText(interaction), /Support panel posted/i);
+      assert.equal(supportMessages.length, before + 1);
+      const payload = supportMessages.at(-1)!.payload;
+      assert.match(payloadText({ embeds: payload.embeds }), /Support/);
+      assert.match(payloadText({ embeds: payload.embeds }), /open a ticket/i);
+      assert.equal(payload.components?.length, 1, 'the panel has one row of buttons');
+    });
+
+    await step('Support: modal forms create tickets in a thread; player reports still check visits', async () => {
+      const threadsBefore = threadMessages.length;
+      const bugModal = new FakeModalInteraction(
+        'support:modal:bug',
+        { id: U.reporter, username: 'reporter' },
+        { details: 'A bug I found from the support panel ticket form.' },
+      );
+      await handleSupportModal(bugModal as unknown as ModalSubmitInteraction);
+      assert.match(payloadText(bugModal.edits.at(-1)), /Ticket created in <#/);
+      assert.equal(threadMessages.length, threadsBefore + 1);
+      const bugTicket = threadMessages.at(-1)!;
+      assert.match(bugTicket.name, /^bug-reporter/);
+      assert.match(payloadText({ embeds: bugTicket.payload.embeds }), /Bug report/);
+      assert.equal(bugTicket.payload.components?.length, 1, 'the ticket has a Close ticket button');
+
+      const ghostModal = new FakeModalInteraction(
+        'support:modal:player',
+        { id: U.reporter, username: 'reporter' },
+        { player: 'GhostPlayer', reason: 'They were cheating in the game' },
+      );
+      await handleSupportModal(ghostModal as unknown as ModalSubmitInteraction);
+      assert.match(payloadText(ghostModal.edits.at(-1) ?? ghostModal.replies.at(-1)), /has not played the game/i);
+      assert.equal(threadMessages.length, threadsBefore + 1, 'a rejected modal must not create a thread');
+
+      const playerModal = new FakeModalInteraction(
+        'support:modal:player',
+        { id: U.reporter, username: 'reporter' },
+        { player: 'PlayerEighty', reason: 'They were cheating in the game' },
+      );
+      await handleSupportModal(playerModal as unknown as ModalSubmitInteraction);
+      assert.match(payloadText(playerModal.edits.at(-1)), /Ticket created in <#/);
+      assert.equal(threadMessages.length, threadsBefore + 2);
+      const playerTicket = threadMessages.at(-1)!;
+      assert.match(playerTicket.name, /^player-report-playereighty/);
+      assert.match(payloadText({ embeds: playerTicket.payload.embeds }), /Played the game: Yes/);
     });
 
     await step('Support: /unban lifts a ban, and a denied appeal keeps the ban', async () => {

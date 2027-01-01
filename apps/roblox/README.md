@@ -52,6 +52,7 @@ A floating **Account Link** button appears in the top-right corner. It opens the
 - **I have a code from Discord** (Method 1): run `/link` in Discord, type the 8-character code into the text box, then press **Link** (or press Enter in the box). The panel shows the result, for example "Success! This Roblox account is now linked to @name." or an error such as "That code has expired. Request a new code and try again."
 - **Get code for Discord** (Method 2): press **Get code**. The panel shows a code and the hint `In Discord, run /verify CODE within 5 minutes.` The code box is selectable and copyable. Run `/verify` with that code in Discord. The Discord bot confirms the link in its reply.
 - **Ban appeal**: when the player joins, the server asks the API if the account is banned. By default the server then kicks the player with the `BanKickMessage` text (error-style, no word "banned", with `/appeal` steps). If `KickOnBan` is `false`, the player stays in the game and the panel opens on its own with a red **Ban appeal** box that shows the ban reason and the `/appeal` steps.
+- **Support**: a Support section at the bottom of the panel tells players to use the Discord support channel and the Support ticket panel for bug reports, player reports and ban appeals.
 
 The panel is built by code, so there is no separate model or image asset to import. It resets with `ResetOnSpawn = false`, scales down on small screens, and creates itself again if the player respawns.
 

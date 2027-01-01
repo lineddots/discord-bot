@@ -82,12 +82,25 @@ In both methods:
 | `/appeal REASON` | Appeal a game ban. Your Discord account must be linked to the banned Roblox account. |
 | `/ban PLAYER REASON` | Ban a Roblox player from the game (support staff only). |
 | `/unban PLAYER [REASON]` | Lift a game ban (support staff only). |
+| `/support-panel` | Post the support ticket panel in the support channel (support staff only). |
 
 ---
 
 ## Support reports and ban appeals
 
 Set `SUPPORT_CHANNEL_ID` in `.env` to the text channel where reports and appeals go. Without it, `/report` and `/appeal` show a setup message and save nothing. Optional: set `SUPPORT_STAFF_ROLE_ID` to a role that can use `/ban`, `/unban` and the appeal buttons. Members with **Manage Messages** or **Manage Server** can always do this.
+
+### Ticket panel
+
+Run `/support-panel` once as support staff. The bot posts a **Support** message in the support channel with three buttons: **Report a bug**, **Report a player** and **Ban appeal**.
+
+- Clicking a button opens a form (Discord modal) for that request. The user fills in the fields and submits.
+- The bot creates a ticket thread in the support channel (for example `bug-username` or `player-report-name`), adds the reporter to it, and posts the report in the thread. Staff reply in that thread.
+- Every ticket message has a **Close ticket** button. Support staff or the ticket owner can close it; the thread is locked and archived.
+- Ban appeal tickets also have **Approve appeal** and **Deny appeal** buttons for staff.
+- If the channel does not allow threads, the ticket is posted in the support channel directly.
+
+The bot needs these permissions in the support channel: **View Channel**, **Send Messages**, **Embed Links**, **Read Message History**, **Create Public Threads** and **Manage Threads**. The slash commands `/report` and `/appeal` still work and post directly in the support channel.
 
 ### Bug reports
 
@@ -125,7 +138,7 @@ Run `/report player` with a Roblox username or User ID and the reason.
 │   │       └── server.ts                 Entry point (start, graceful shutdown)
 │   ├── bot/                              discord.js bot
 │   │   └── src/
-│   │       ├── commands/                 link, verify, unlink, whois, roblox, linkstatus, report, appeal, ban, unban
+│   │       ├── commands/                 link, verify, unlink, whois, roblox, linkstatus, report, appeal, ban, unban, support-panel
 │   │       ├── deployCommands.ts         CLI to register the slash commands
 │   │       ├── registerCommands.ts       Registers the slash commands with Discord
 │   │       ├── index.ts                  Bot entry point (gateway + notification server)
@@ -162,7 +175,7 @@ Run `/report player` with a Roblox username or User ID and the reason.
 │   ├── dev.ts                            One-command start: build, API, bot
 │   └── simulateGameServer.ts             CLI stand-in for the Roblox game server
 ├── tests/
-│   ├── e2e.ts                            End-to-end workflow test (45 checks)
+│   ├── e2e.ts                            End-to-end workflow test (47 checks)
 │   ├── setupTestEnv.ts                   Points tests at data/e2e-test.json
 │   ├── tsconfig.json
 │   └── lua/                              Luau test vectors + signature helper
@@ -229,7 +242,7 @@ The data file is created automatically on the first link or code request.
    https://discord.com/api/oauth2/authorize?client_id=YOUR_CLIENT_ID&permissions=18432&scope=bot%20applications.commands
    ```
 
-   This is Discord's normal bot invite. It is not Roblox OAuth and there is no user login.
+   This is Discord's normal bot invite. It is not Roblox OAuth and there is no user login. For the support ticket panel, also grant **Create Public Threads**, **Manage Threads** and **Read Message History** in the Developer Portal URL generator.
 
 5. Slash commands. The bot registers the slash commands automatically every time it starts (`npm run dev`, `npm run bot:dev` or `npm run bot:start`). To register them without starting the bot, run:
 
@@ -334,9 +347,9 @@ npm run test:e2e
 
 This runs `tests/e2e.ts` against the real Express API, the real bot command handlers, the real bot notification server and a real JSON data file (`data/e2e-test.json`). Only the Discord transport is faked: slash commands run through fake interaction objects and DMs are captured in memory. Real link data in `data/db.json` is not touched. **The test clears `data/e2e-test.json` first** — do not point `DATA_FILE` at production data when you run it.
 
-The 45 checks cover:
+The 47 checks cover:
 
-- All ten command definitions and their options.
+- All eleven command definitions and their options.
 - Method 1 end to end: `/link` → signed `POST /api/roblox/link` → saved link → edited reply and DM → `/roblox`, `/whois`, `/linkstatus`.
 - Method 2 end to end: signed `POST /api/roblox/codes` → `/verify` → saved link → command replies.
 - Invalid codes, wrong-direction codes, expired codes, reused codes and replaced codes.
@@ -346,7 +359,7 @@ The 45 checks cover:
 - Input validation and 404/health responses.
 - Rate limits for `/link`, `/verify`, API code requests and API link attempts.
 - Concurrency: the same code used twice at once, two Discord users linking the same Roblox account at once, one Discord user verifying two Roblox codes at once. Each race links exactly once and the losing request changes nothing.
-- Support: signed player visit recording, bug reports, player reports that reject a player who has not played, player reports that accept a player who has played, ban checks, staff-only bans and unbans, appeal rules (linked account, active ban, one open appeal), staff approval and denial, and the decision DM.
+- Support: signed player visit recording, bug reports, player reports that reject a player who has not played, player reports that accept a player who has played, ban checks, staff-only bans and unbans, appeal rules (linked account, active ban, one open appeal), staff approval and denial, the decision DM, the `/support-panel` post, and ticket forms that create threads.
 - Notification edge cases: closed DMs and the internal endpoint's secret and input checks.
 - Roblox Lua: `Hmac.lua` against SHA-256/HMAC-SHA256 test vectors and a Lua-produced signature accepted by the real API.
 

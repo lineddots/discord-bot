@@ -386,6 +386,13 @@ statusLabel.TextXAlignment = Enum.TextXAlignment.Left
 statusLabel.Visible = false
 statusLabel.Parent = panel
 
+addDivider(14)
+addSectionLabel("Support", 15)
+addHint(
+	"Report bugs, report players, or appeal a ban in Discord. Open the support channel and use the Support panel.",
+	16
+)
+
 -- ============================================================================
 -- Behaviour
 -- ============================================================================
