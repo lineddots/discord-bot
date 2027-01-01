@@ -4,18 +4,17 @@
  *   npm run dev
  *
  * Steps:
- *   1. If DATABASE_URL points at this machine and nothing listens there yet,
- *      start the embedded PostgreSQL helper (same as `npm run db:local:start`).
- *      If a database already listens on that address, use it. Remote databases
- *      (hosted or another machine) are used as-is.
- *   2. Apply pending migrations (`prisma migrate deploy`).
- *   3. Build shared, API and bot.
- *   4. Start the API and the bot. The bot registers the Discord slash
- *      commands itself when it starts. If DISCORD_TOKEN or DISCORD_CLIENT_ID
- *      is missing, the API and database still start and the bot is skipped
- *      with a warning.
+ *   1. Build shared, API and bot.
+ *   2. Start the API.
+ *   3. Start the bot, when DISCORD_TOKEN and DISCORD_CLIENT_ID are set. The bot
+ *      registers its Discord slash commands itself on startup. If one of the
+ *      values is missing, the API still starts and the bot is skipped with a
+ *      warning.
  *
- * Press Ctrl+C once to stop everything (API, bot and the local database).
+ * Data is stored in a JSON file (data/db.json by default, or DATA_FILE). No
+ * database server is needed.
+ *
+ * Press Ctrl+C once to stop everything (API and bot).
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
@@ -28,7 +27,6 @@ dotenv.config({ path: path.join(root, '.env'), quiet: true });
 
 const isWindows = process.platform === 'win32';
 const npmCommand = isWindows ? 'npm.cmd' : 'npm';
-const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 interface Managed {
   name: string;
@@ -52,16 +50,16 @@ function isRunning(child: ChildProcess): boolean {
   return child.exitCode === null && child.signalCode === null;
 }
 
-function runToCompletion(command: string, args: string[], label: string, env: NodeJS.ProcessEnv = process.env): Promise<number> {
+function runToCompletion(command: string, args: string[]): Promise<number> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd: root, stdio: 'inherit', env, shell: isWindows });
+    const child = spawn(command, args, { cwd: root, stdio: 'inherit', env: process.env, shell: isWindows });
     child.once('error', reject);
     child.once('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
   });
 }
 
-function startManaged(name: string, args: string[], fatal = true, env: NodeJS.ProcessEnv = process.env): ChildProcess {
-  const child = spawn(process.execPath, args, { cwd: root, stdio: 'inherit', env });
+function startManaged(name: string, args: string[], fatal = true): ChildProcess {
+  const child = spawn(process.execPath, args, { cwd: root, stdio: 'inherit', env: process.env });
   const entry: Managed = { name, child, fatal };
   managed.push(entry);
   child.once('exit', (code, signal) => {
@@ -96,6 +94,7 @@ function canConnect(host: string, port: number, timeoutMs = 600): Promise<boolea
 async function waitForPort(host: string, port: number, timeoutMs: number, child?: ChildProcess, name = 'service'): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
+    if (shuttingDown) return;
     if (child && !isRunning(child)) {
       throw new Error(`${name} exited before it was ready.`);
     }
@@ -126,56 +125,17 @@ async function shutdown(code: number): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const databaseUrl = process.env.DATABASE_URL?.trim();
-  if (!databaseUrl) {
-    throw new Error('DATABASE_URL is not set. Copy .env.example to .env and fill in DATABASE_URL.');
-  }
-
-  let dbHost: string;
-  let dbPort: number;
-  try {
-    const parsed = new URL(databaseUrl);
-    dbHost = parsed.hostname;
-    dbPort = Number(parsed.port || 5432);
-  } catch {
-    throw new Error('DATABASE_URL is not a valid URL.');
-  }
-
-  // 1. Local database: start the embedded helper when nothing listens yet.
-  if (LOCAL_HOSTS.has(dbHost)) {
-    const connectHost = dbHost === 'localhost' || dbHost === '::1' || dbHost === '[::1]' ? '127.0.0.1' : dbHost;
-    if (await canConnect(connectHost, dbPort)) {
-      log(`Using the PostgreSQL server already running on ${connectHost}:${dbPort}.`);
-    } else {
-      log(`Starting local PostgreSQL on ${connectHost}:${dbPort} ...`);
-      const pgChild = startManaged(
-        'Local PostgreSQL',
-        ['--import', 'tsx', path.join(root, 'scripts', 'localPostgres.ts')],
-        true,
-        { ...process.env, LOCAL_PG_PORT: String(dbPort) },
-      );
-      await waitForPort(connectHost, dbPort, 60_000, pgChild, 'Local PostgreSQL');
-      log('Local PostgreSQL is ready.');
-    }
-  } else {
-    log(`Using the database at ${dbHost}:${dbPort}.`);
-  }
-
-  // 2. Database migrations.
-  log('Applying database migrations ...');
-  const migrateCode = await runToCompletion(npmCommand, ['run', 'db:migrate'], 'migrations');
-  if (migrateCode !== 0) {
-    throw new Error('Database migration failed. Check DATABASE_URL and that the database is reachable.');
-  }
-
-  // 3. Build shared, API and bot.
+  // 1. Build shared, API and bot.
   log('Building ...');
-  const buildCode = await runToCompletion(npmCommand, ['run', 'build'], 'build');
+  const buildCode = await runToCompletion(npmCommand, ['run', 'build']);
   if (buildCode !== 0) {
     throw new Error('Build failed.');
   }
 
-  // 4. API and bot, the bot only when Discord credentials are present.
+  const dataFile = process.env.DATA_FILE?.trim() || path.join('data', 'db.json');
+  log(`Data file: ${path.resolve(root, dataFile)}`);
+
+  // 2. Discord credentials decide whether the bot starts.
   const hasToken = Boolean(process.env.DISCORD_TOKEN?.trim());
   const hasClientId = Boolean(process.env.DISCORD_CLIENT_ID?.trim());
   const hasDiscord = hasToken && hasClientId;
@@ -183,17 +143,17 @@ async function main(): Promise<void> {
   if (!hasDiscord) {
     const missing = [!hasToken && 'DISCORD_TOKEN', !hasClientId && 'DISCORD_CLIENT_ID'].filter(Boolean).join(' and ');
     log(`Discord bot will not start: ${missing} ${hasToken || hasClientId ? 'is' : 'are'} not set in .env.`);
-    log('The database and API still start. Set the Discord values and run `npm run dev` again to start the bot.');
+    log('The API still starts. Set the Discord values and run `npm run dev` again to start the bot.');
   }
 
-  // 5. API.
+  // 3. API.
   const apiPort = Number(process.env.PORT ?? 3000);
   log(`Starting API on port ${apiPort} ...`);
   startManaged('API', [path.join(root, 'apps', 'api', 'dist', 'server.js')]);
   await waitForPort('127.0.0.1', apiPort, 20_000, managed[managed.length - 1]?.child, 'API');
   log(`API is ready: http://localhost:${apiPort} (health check: /health).`);
 
-  // 6. Bot.
+  // 4. Bot. It registers the slash commands itself when it starts.
   if (hasDiscord) {
     log('Starting Discord bot ...');
     startManaged('Discord bot', [path.join(root, 'apps', 'bot', 'dist', 'index.js')]);
@@ -206,6 +166,7 @@ process.once('SIGINT', () => void shutdown(0));
 process.once('SIGTERM', () => void shutdown(0));
 
 main().catch((error: unknown) => {
+  if (shuttingDown) return;
   log(error instanceof Error ? error.message : String(error));
   void shutdown(1);
 });

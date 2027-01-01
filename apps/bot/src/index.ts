@@ -2,7 +2,6 @@ import { Client, Events, GatewayIntentBits, MessageFlags, type ChatInputCommandI
 import { createLogger, errorToLog } from '@linkbot/shared';
 import { commandMap } from './commands/index.js';
 import { loadBotConfig } from './config.js';
-import { prisma } from './db.js';
 import { startNotifyServer } from './notifyServer.js';
 import { pendingLinks } from './pendingLinks.js';
 import { registerCommands } from './registerCommands.js';
@@ -80,7 +79,6 @@ async function main(): Promise<void> {
       logger.warn('Notification server did not close cleanly', errorToLog(error));
     }
     client.destroy();
-    await prisma.$disconnect();
     process.exit(0);
   };
 

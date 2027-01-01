@@ -1,5 +1,4 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
-import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import {
   FixedWindowRateLimiter,
@@ -10,6 +9,7 @@ import {
   errorToLog,
   redeemCodeFromRoblox,
   verifyRobloxRequest,
+  type JsonLinkStore,
   type Logger,
   type PublicLink,
   type RobloxAuthResult,
@@ -28,7 +28,7 @@ export interface ApiRateLimiters {
 }
 
 export interface CreateAppOptions {
-  prisma: PrismaClient;
+  store: JsonLinkStore;
   config: ApiConfig;
   logger?: Logger;
   nonceStore?: NonceStore;
@@ -129,7 +129,7 @@ async function notifyBotOfLink(config: ApiConfig, link: PublicLink, logger: Logg
  * HMAC-SHA256 signature made with ROBLOX_API_SECRET. No OAuth is used anywhere.
  */
 export function createApp(options: CreateAppOptions): express.Express {
-  const { prisma, config } = options;
+  const { store, config } = options;
   const logger = options.logger ?? createLogger('api');
   const nonceStore = options.nonceStore ?? new NonceStore(config.signatureWindowMs * 2);
   const limiters: ApiRateLimiters = options.rateLimiters ?? {
@@ -190,7 +190,7 @@ export function createApp(options: CreateAppOptions): express.Express {
       return;
     }
 
-    const created = await createCodeForDiscordVerify(prisma, { robloxUserId, robloxUsername });
+    const created = await createCodeForDiscordVerify(store, { robloxUserId, robloxUsername });
     logger.info('Created Roblox -> Discord code', { robloxUserId });
     res.status(201).json({
       ok: true,
@@ -223,7 +223,7 @@ export function createApp(options: CreateAppOptions): express.Express {
       return;
     }
 
-    const link = await redeemCodeFromRoblox(prisma, { code, robloxUserId, robloxUsername });
+    const link = await redeemCodeFromRoblox(store, { code, robloxUserId, robloxUsername });
     logger.info('Linked accounts (Discord -> Roblox)', {
       discordUserId: link.discordUserId,
       robloxUserId: link.robloxUserId,

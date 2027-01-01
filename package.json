@@ -2,7 +2,7 @@
   "name": "roblox-discord-link",
   "version": "1.0.0",
   "private": true,
-  "description": "Roblox <-> Discord account linking system without OAuth (Express API, discord.js bot, Roblox Luau scripts, PostgreSQL + Prisma).",
+  "description": "Roblox <-> Discord account linking system without OAuth (Express API, discord.js bot, Roblox Luau scripts, JSON file storage).",
   "type": "module",
   "workspaces": [
     "apps/api",
@@ -14,34 +14,24 @@
     "start": "node start.js",
     "build": "npm run build -w @linkbot/shared && npm run build -w @linkbot/api && npm run build -w @linkbot/bot",
     "typecheck": "npm run build -w @linkbot/shared && tsc -p apps/api/tsconfig.json --noEmit && tsc -p apps/bot/tsconfig.json --noEmit && tsc -p tests/tsconfig.json --noEmit",
-    "prisma:generate": "prisma generate",
-    "db:migrate": "prisma migrate deploy",
-    "db:migrate:dev": "prisma migrate dev",
-    "db:local:start": "tsx scripts/localPostgres.ts",
     "api:dev": "npm run build -w @linkbot/shared && tsx watch apps/api/src/server.ts",
     "api:start": "node apps/api/dist/server.js",
     "bot:dev": "npm run build -w @linkbot/shared && tsx watch apps/bot/src/index.ts",
     "bot:start": "node apps/bot/dist/index.js",
     "bot:deploy": "npm run build -w @linkbot/shared && tsx apps/bot/src/deployCommands.ts",
     "simulate:game": "npm run build -w @linkbot/shared && tsx scripts/simulateGameServer.ts",
-    "test:e2e": "npm run build -w @linkbot/shared && tsx tests/e2e.ts",
-    "postinstall": "prisma generate"
+    "test:e2e": "npm run build -w @linkbot/shared && tsx tests/e2e.ts"
   },
   "engines": {
     "node": ">=20.12"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
-    "embedded-postgres": "19.0.0-beta.20",
-    "prisma": "6.19.3",
+    "dotenv": "^18.0.10",
     "tsx": "^4.23.18",
     "typescript": "^5.9.3"
   },
   "allowScripts": {
-    "@embedded-postgres/linux-x64@19.0.0-beta.20": true,
-    "@prisma/client@6.19.3": true,
-    "@prisma/engines@6.19.3": true,
-    "esbuild@0.28.2": true,
-    "prisma@6.19.3": true
+    "esbuild@0.28.2": true
   }
 }

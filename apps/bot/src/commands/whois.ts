@@ -1,6 +1,6 @@
 import { EmbedBuilder, SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
 import { getLinkByDiscordUser } from '@linkbot/shared';
-import { prisma } from '../db.js';
+import { store } from '../store.js';
 import { logger } from '../logger.js';
 import {
   COLORS,
@@ -26,7 +26,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   const target = interaction.options.getUser('user', true);
 
   try {
-    const link = await getLinkByDiscordUser(prisma, target.id);
+    const link = await getLinkByDiscordUser(store, target.id);
     if (!link) {
       await replySafely(
         interaction,

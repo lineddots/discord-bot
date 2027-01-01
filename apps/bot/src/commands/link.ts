@@ -1,6 +1,6 @@
 import { EmbedBuilder, MessageFlags, SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
 import { createCodeForDiscordLink } from '@linkbot/shared';
-import { prisma } from '../db.js';
+import { store } from '../store.js';
 import { linkCodeLimiter } from '../limiters.js';
 import { logger } from '../logger.js';
 import { pendingLinks } from '../pendingLinks.js';
@@ -24,7 +24,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   }
 
   try {
-    const created = await createCodeForDiscordLink(prisma, {
+    const created = await createCodeForDiscordLink(store, {
       discordUserId: interaction.user.id,
       discordUsername: interaction.user.username,
     });

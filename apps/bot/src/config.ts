@@ -11,7 +11,6 @@ const discordCredsSchema = z.object({
 });
 
 const botEnvSchema = discordCredsSchema.extend({
-  DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   BOT_INTERNAL_SECRET: z.string().min(32, 'BOT_INTERNAL_SECRET must be at least 32 characters'),
   BOT_NOTIFY_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   BOT_NOTIFY_HOST: z.string().min(1).default('127.0.0.1'),
@@ -29,7 +28,6 @@ export interface DeployConfig {
 }
 
 export interface BotConfig extends DeployConfig {
-  databaseUrl: string;
   notifyHost: string;
   notifyPort: number;
   notifySecret: string;
@@ -63,7 +61,6 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     discordToken: data.DISCORD_TOKEN,
     discordClientId: data.DISCORD_CLIENT_ID,
     discordGuildId: normalizeGuildId(data.DISCORD_GUILD_ID),
-    databaseUrl: data.DATABASE_URL,
     notifyHost: data.BOT_NOTIFY_HOST,
     notifyPort: data.BOT_NOTIFY_PORT,
     notifySecret: data.BOT_INTERNAL_SECRET,

@@ -1,6 +1,6 @@
 import { EmbedBuilder, SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
 import { unlinkDiscordUser } from '@linkbot/shared';
-import { prisma } from '../db.js';
+import { store } from '../store.js';
 import { logger } from '../logger.js';
 import { pendingLinks } from '../pendingLinks.js';
 import { COLORS, ephemeralEmbed, escapeMarkdown, replyWithError, robloxProfileUrl } from './ui.js';
@@ -13,7 +13,7 @@ export const data = new SlashCommandBuilder()
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
   try {
-    const link = await unlinkDiscordUser(prisma, interaction.user.id);
+    const link = await unlinkDiscordUser(store, interaction.user.id);
     pendingLinks.cancel(interaction.user.id);
 
     const embed = new EmbedBuilder()

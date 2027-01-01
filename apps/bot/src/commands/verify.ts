@@ -1,6 +1,6 @@
 import { EmbedBuilder, SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
 import { normalizeCode, redeemCodeFromDiscord } from '@linkbot/shared';
-import { prisma } from '../db.js';
+import { store } from '../store.js';
 import { verifyAttemptLimiter } from '../limiters.js';
 import { logger } from '../logger.js';
 import { pendingLinks } from '../pendingLinks.js';
@@ -48,7 +48,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
   }
 
   try {
-    const link = await redeemCodeFromDiscord(prisma, {
+    const link = await redeemCodeFromDiscord(store, {
       code,
       discordUserId: interaction.user.id,
       discordUsername: interaction.user.username,

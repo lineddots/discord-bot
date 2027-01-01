@@ -1,6 +1,6 @@
 import { EmbedBuilder, SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
 import { getLinkByDiscordUser } from '@linkbot/shared';
-import { prisma } from '../db.js';
+import { store } from '../store.js';
 import { logger } from '../logger.js';
 import {
   COLORS,
@@ -21,7 +21,7 @@ export const data = new SlashCommandBuilder()
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
   try {
-    const link = await getLinkByDiscordUser(prisma, interaction.user.id);
+    const link = await getLinkByDiscordUser(store, interaction.user.id);
     if (!link) {
       await replySafely(
         interaction,
@@ -45,7 +45,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
         { name: 'Roblox User ID', value: `\`${link.robloxUserId}\``, inline: true },
         { name: 'Linked since', value: `<t:${unix}:F> (<t:${unix}:R>)`, inline: true },
       )
-      .setFooter({ text: 'Roblox profile data is shown from the link saved in the database.' });
+      .setFooter({ text: 'Roblox profile data is shown from the saved link.' });
 
     await replySafely(interaction, ephemeralEmbed(embed), log);
   } catch (error) {

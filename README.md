@@ -4,9 +4,10 @@ A complete account linking system for a Roblox game and a Discord server.
 
 - **No Roblox OAuth.** No Roblox passwords. No Roblox cookies. No browser login.
 - **Two linking methods**: Discord → Roblox and Roblox → Discord.
-- **Backend**: Node.js, TypeScript, Express 5, discord.js 14, PostgreSQL, Prisma.
+- **Backend**: Node.js, TypeScript, Express 5, discord.js 14.
+- **Storage**: one JSON file (`data/db.json`). No database server to install or pay for.
 - **Roblox side**: real Luau scripts (server Script, HMAC ModuleScript, LocalScript GUI) using `HttpService`.
-- **Security**: HMAC-signed server requests, one-time hashed codes, 5-minute expiry, rate limits, duplicate prevention, database transactions, structured logs.
+- **Security**: HMAC-signed server requests, one-time hashed codes, 5-minute expiry, rate limits, duplicate prevention, atomic writes, structured logs.
 
 ---
 
@@ -22,7 +23,7 @@ A complete account linking system for a Roblox game and a Discord server.
 8. [Manual test with the game-server simulator](#manual-test-with-the-game-server-simulator)
 9. [Automated tests](#automated-tests)
 10. [API reference](#api-reference)
-11. [Database](#database)
+11. [Data file](#data-file)
 12. [Security notes](#security-notes)
 13. [Deployment](#deployment)
 14. [Troubleshooting](#troubleshooting)
@@ -41,7 +42,7 @@ A complete account linking system for a Roblox game and a Discord server.
 | 4 | Roblox | Player joins the game and opens the **Account Link** panel. |
 | 5 | Roblox | Player enters the code under **I have a code from Discord** and presses **Link**. |
 | 6 | Roblox server | `LinkServer` takes `player.UserId` from the server-side `Player` object, signs the request with HMAC-SHA256 and calls `POST /api/roblox/link`. |
-| 7 | API | Verifies the signature and nonce, checks the code (exists, right direction, unused, not expired), then in one transaction marks the code used and creates the link. Unique indexes stop duplicate links. |
+| 7 | API | Verifies the signature and nonce, checks the code (exists, right direction, unused, not expired), then marks the code used and creates the link in one atomic file write. Checks stop duplicate links. |
 | 8 | API → Bot | The API calls the bot's internal notification endpoint. The bot edits the original `/link` reply and sends a confirmation DM. The in-game panel shows the result. |
 
 ### Method 2: Roblox → Discord
@@ -54,7 +55,7 @@ A complete account linking system for a Roblox game and a Discord server.
 | 4 | API | Creates a random 8-character code for that Roblox account. It expires in 5 minutes. |
 | 5 | Roblox | The panel shows the code and the hint `/verify CODE`. |
 | 6 | Discord | Player runs `/verify CODE` within 5 minutes. |
-| 7 | Bot | Validates the code in a transaction, marks it used and creates the link. The Roblox account comes from the code, not from the Discord user. |
+| 7 | Bot | Validates the code, marks it used and creates the link. The Roblox account comes from the code, not from the Discord user. |
 | 8 | Discord | The bot confirms the link in the `/verify` reply. `/roblox`, `/whois` and `/linkstatus` now show the linked account. |
 
 In both methods:
@@ -90,12 +91,13 @@ In both methods:
 │   ├── bot/                              discord.js bot
 │   │   └── src/
 │   │       ├── commands/                 link, verify, unlink, whois, roblox, linkstatus
-│   │       ├── deployCommands.ts         CLI to register the slash commands (`npm run bot:deploy`)
+│   │       ├── deployCommands.ts         CLI to register the slash commands
 │   │       ├── registerCommands.ts       Registers the slash commands with Discord
 │   │       ├── index.ts                  Bot entry point (gateway + notification server)
 │   │       ├── notifications.ts          Confirmation edit + DM
 │   │       ├── notifyServer.ts           Internal HTTP endpoint called by the API
 │   │       ├── pendingLinks.ts           Remembers `/link` replies for editing
+│   │       ├── store.ts                  Shared JSON data store
 │   │       └── limiters.ts               Bot rate limits
 │   └── roblox/
 │       ├── default.project.json           Rojo project file
@@ -106,27 +108,28 @@ In both methods:
 │           │   └── Hmac.lua               SHA-256 + HMAC-SHA256 in pure Luau
 │           └── StarterGui/
 │               └── LinkGui.client.lua     In-game "Account Link" panel
+├── data/
+│   └── .gitkeep                          data/db.json is created at runtime
 ├── packages/
 │   └── shared/                           Code shared by API and bot
 │       └── src/
 │           ├── codes.ts                  Secure code generation + hashing
 │           ├── errors.ts                 LinkError with HTTP status mapping
-│           ├── linkingService.ts         Database transactions (Prisma)
+│           ├── store.ts                  JSON file store (lock, atomic write)
+│           ├── linkingService.ts         Link/code operations
 │           ├── robloxAuth.ts             HMAC signing + verification + nonce store
 │           ├── rateLimit.ts              Fixed-window rate limiter
 │           └── logger.ts                 JSON-line logger
-├── prisma/
-│   ├── schema.prisma
-│   └── migrations/                       Initial migration (apply with prisma migrate deploy)
 ├── scripts/
-│   ├── dev.ts                            One-command start: local DB, migrations, build, API, bot
-│   ├── localPostgres.ts                  Embedded PostgreSQL for local development
+│   ├── dev.ts                            One-command start: build, API, bot
 │   └── simulateGameServer.ts             CLI stand-in for the Roblox game server
 ├── tests/
 │   ├── e2e.ts                            End-to-end workflow test (36 checks)
+│   ├── setupTestEnv.ts                   Points tests at data/e2e-test.json
 │   ├── tsconfig.json
 │   └── lua/                              Luau test vectors + signature helper
 ├── .env.example
+├── start.js                              Plain JavaScript start script
 ├── package.json
 ├── tsconfig.base.json
 └── README.md
@@ -137,19 +140,20 @@ In both methods:
 ## Requirements
 
 - **Node.js 20.12 or newer** (tested on Node 24) and npm 10 or newer.
-- **PostgreSQL 14 or newer.** For local development you do not need a system install: `npm run dev` starts the bundled local database automatically when `DATABASE_URL` points at this machine (see [Running the system](#running-the-system)). For production use any hosted or self-hosted PostgreSQL.
-- **A Discord application** with a bot token (developer mode / Developer Portal access).
+- **A Discord application** with a bot token (Developer Portal access).
 - **Roblox Studio** to run the game (Rojo is optional, see [Roblox setup](#roblox-setup)).
 - Optional: the **Luau CLI** (`luau`) for the Lua test vectors (see [Automated tests](#automated-tests)).
+
+No PostgreSQL, no Prisma, no database account. Links are saved in `data/db.json`.
 
 ---
 
 ## Installation
 
 ```bash
-git clone <your-repository> roblox-discord-link
+git clone https://github.com/lineddots/discord-bot roblox-discord-link
 cd roblox-discord-link
-npm install                # installs workspaces and runs `prisma generate`
+npm install
 cp .env.example .env
 ```
 
@@ -157,7 +161,6 @@ Fill in `.env`:
 
 | Variable | Required | Description |
 | -------- | -------- | ----------- |
-| `DATABASE_URL` | yes | PostgreSQL connection string. |
 | `PORT` | no (3000) | Port for the API. |
 | `ROBLOX_API_SECRET` | yes | Shared secret between the Roblox server and the API. At least 32 characters. Generate: `openssl rand -hex 32`. |
 | `BOT_INTERNAL_URL` | no (`http://127.0.0.1:3001`) | Where the API finds the bot's notification server. |
@@ -167,32 +170,10 @@ Fill in `.env`:
 | `DISCORD_TOKEN` | yes | Bot token from the Discord Developer Portal. |
 | `DISCORD_CLIENT_ID` | yes | Application ID from the Discord Developer Portal. |
 | `DISCORD_GUILD_ID` | no | If set, slash commands are registered in this server only (instant). If empty, they are registered globally (can take up to one hour). |
+| `DATA_FILE` | no (`data/db.json`) | Path of the JSON data file. |
 | `LOG_LEVEL` | no (`info`) | `debug`, `info`, `warn` or `error`. Logs are JSON lines. |
 
-Database and build:
-
-`npm run dev` does these steps for you (see [Running the system](#running-the-system)). For tests, for manual starts, or for production, do them yourself:
-
-```bash
-# Option A: local development database, no PostgreSQL install needed.
-# Keep this terminal open. It listens on 127.0.0.1:5433 with the DATABASE_URL from .env.example.
-npm run db:local:start
-
-# Option B: use your own PostgreSQL server. Set DATABASE_URL in .env, then:
-npm run db:migrate
-```
-
-Apply the migration (also do this with Option A, in a second terminal):
-
-```bash
-npm run db:migrate        # prisma migrate deploy
-```
-
-Build (optional for development, required for `api:start` / `bot:start`):
-
-```bash
-npm run build
-```
+The data file is created automatically on the first link or code request.
 
 ---
 
@@ -255,12 +236,11 @@ Or with plain Node.js: `node start.js` (runs the same steps as `npm run dev`).
 
 `npm run dev` does these steps in order:
 
-1. **Database.** If `DATABASE_URL` points at this machine (for example `127.0.0.1:5433`) and nothing listens there, it starts the embedded PostgreSQL helper automatically. Data stays in `.pgdata`. If a database already listens on that address, it uses it. A remote database in `DATABASE_URL` is used as-is; make sure it is reachable.
-2. **Migrations.** Runs `prisma migrate deploy`.
-3. **Build.** Compiles the shared package, the API and the bot.
-4. **API and bot.** Starts the API on `PORT` (default `3000`) and the Discord bot. The bot registers the slash commands itself when it starts. If `DISCORD_TOKEN` or `DISCORD_CLIENT_ID` is empty, the bot is skipped with a message and the database and API keep running.
+1. **Build.** Compiles the shared package, the API and the bot.
+2. **API.** Starts the API on `PORT` (default `3000`).
+3. **Bot.** Starts the Discord bot. The bot registers the slash commands itself when it starts. If `DISCORD_TOKEN` or `DISCORD_CLIENT_ID` is empty, the bot is skipped with a message and the API keeps running.
 
-Press **Ctrl+C** once to stop the API, the bot and the local database.
+Press **Ctrl+C** once to stop the API and the bot.
 
 The API starts on `http://localhost:3000`. `GET /health` returns `{"ok":true,"status":"ok"}`. The bot logs `Registered Discord slash commands`, `Discord bot is ready` and `Internal notification server is listening` when it is online.
 
@@ -271,8 +251,6 @@ If the bot is offline when a Method 1 link completes, the link still succeeds. T
 Each part also has its own script:
 
 ```bash
-npm run db:local:start    # embedded PostgreSQL on 127.0.0.1:5433 (keep the terminal open)
-npm run db:migrate        # apply migrations
 npm run build             # compile shared, API and bot
 npm run bot:deploy        # register the slash commands without starting the bot (optional)
 npm run api:dev           # API with auto-reload
@@ -313,20 +291,20 @@ To see the complete flow, start the API and bot, run `/link` in Discord, then ru
 npm run test:e2e
 ```
 
-This runs `tests/e2e.ts` against the real Express API, the real bot command handlers, the real bot notification server and the real PostgreSQL database from `DATABASE_URL`. Only the Discord transport is faked: slash commands run through fake interaction objects and DMs are captured in memory. **It deletes all rows in `account_links` and `verification_codes` first** — use a local or test database.
+This runs `tests/e2e.ts` against the real Express API, the real bot command handlers, the real bot notification server and a real JSON data file (`data/e2e-test.json`). Only the Discord transport is faked: slash commands run through fake interaction objects and DMs are captured in memory. Real link data in `data/db.json` is not touched. **The test clears `data/e2e-test.json` first** — do not point `DATA_FILE` at production data when you run it.
 
 The 36 checks cover:
 
 - All six command definitions and their options.
-- Method 1 end to end: `/link` → signed `POST /api/roblox/link` → database row → edited reply and DM → `/roblox`, `/whois`, `/linkstatus`.
-- Method 2 end to end: signed `POST /api/roblox/codes` → `/verify` → database row → command replies.
+- Method 1 end to end: `/link` → signed `POST /api/roblox/link` → saved link → edited reply and DM → `/roblox`, `/whois`, `/linkstatus`.
+- Method 2 end to end: signed `POST /api/roblox/codes` → `/verify` → saved link → command replies.
 - Invalid codes, wrong-direction codes, expired codes, reused codes and replaced codes.
 - Duplicate prevention for Discord accounts and Roblox accounts, including codes created before the other account was linked.
 - `/unlink`, unlinking twice, re-linking, and invalidation of unused codes on unlink.
 - API authentication: missing headers, wrong secret, tampered body, stale/future timestamps, wrong path, nonce replay.
 - Input validation and 404/health responses.
 - Rate limits for `/link`, `/verify`, API code requests and API link attempts.
-- Concurrency: the same code used twice at once, two Discord users linking the same Roblox account at once, one Discord user verifying two Roblox codes at once. Each race links exactly once and the losing transaction rolls back.
+- Concurrency: the same code used twice at once, two Discord users linking the same Roblox account at once, one Discord user verifying two Roblox codes at once. Each race links exactly once and the losing request changes nothing.
 - Notification edge cases: closed DMs and the internal endpoint's secret and input checks.
 - Roblox Lua: `Hmac.lua` against SHA-256/HMAC-SHA256 test vectors and a Lua-produced signature accepted by the real API.
 
@@ -395,7 +373,7 @@ Request body:
 Responses:
 
 - `200`: `{ "ok": true, "link": { "discordUserId": "…", "discordUsername": "…", "robloxUserId": "…", "robloxUsername": "…", "linkedAt": "…" }, "message": "Linked to Discord user @name." }`
-- `400 INVALID_CODE`, `400 INVALID_INPUT`, `401 UNAUTHORIZED`, `404 NOT_LINKED` (not used by this route), `409 CODE_USED`, `409 DISCORD_ALREADY_LINKED`, `409 ROBLOX_ALREADY_LINKED`, `410 CODE_EXPIRED`, `429 RATE_LIMITED`, `500 INTERNAL_ERROR`
+- `400 INVALID_CODE`, `400 INVALID_INPUT`, `401 UNAUTHORIZED`, `409 CODE_USED`, `409 DISCORD_ALREADY_LINKED`, `409 ROBLOX_ALREADY_LINKED`, `410 CODE_EXPIRED`, `429 RATE_LIMITED`, `500 INTERNAL_ERROR`
 
 Error responses have this shape:
 
@@ -445,42 +423,44 @@ Response: `{ "ok": true, "replyEdited": true, "dmSent": true }`. Keep this port 
 
 ---
 
-## Database
+## Data file
 
-PostgreSQL, accessed through Prisma. Schema: `prisma/schema.prisma`. Migration: `prisma/migrations/20261230134950_init`.
+All links and codes are saved in one JSON file. Default: `data/db.json` (set `DATA_FILE` to change it). The folder and file are created automatically.
 
-### `account_links`
+```json
+{
+  "version": 1,
+  "links": [
+    {
+      "id": "…",
+      "discordUserId": "…",
+      "discordUsername": "…",
+      "robloxUserId": "…",
+      "robloxUsername": "…",
+      "linkedAt": "2027-01-01T12:00:00.000Z"
+    }
+  ],
+  "codes": [
+    {
+      "id": "…",
+      "codeHash": "…",
+      "direction": "DISCORD_TO_ROBLOX",
+      "discordUserId": "…",
+      "discordUsername": "…",
+      "robloxUserId": null,
+      "robloxUsername": null,
+      "expiresAt": "2027-01-01T12:05:00.000Z",
+      "usedAt": null,
+      "createdAt": "2027-01-01T12:00:00.000Z"
+    }
+  ]
+}
+```
 
-| Column | Type | Notes |
-| ------ | ---- | ----- |
-| `id` | text | Primary key (cuid). |
-| `discordUserId` | text | **Unique.** One Roblox account per Discord account. |
-| `discordUsername` | text, nullable | Discord username at link time. |
-| `robloxUserId` | text | **Unique.** One Discord account per Roblox account. |
-| `robloxUsername` | text | Roblox username at link time. |
-| `linkedAt` | timestamp | Link time. |
-
-### `verification_codes`
-
-| Column | Type | Notes |
-| ------ | ---- | ----- |
-| `id` | text | Primary key. |
-| `codeHash` | text | **Unique.** SHA-256 of the normalized code. The plain code is never stored. |
-| `direction` | enum | `DISCORD_TO_ROBLOX` or `ROBLOX_TO_DISCORD`. |
-| `discordUserId`, `discordUsername` | text, nullable | Set for Method 1 codes. |
-| `robloxUserId`, `robloxUsername` | text, nullable | Set for Method 2 codes. |
-| `expiresAt` | timestamp | Creation time + 5 minutes. |
-| `usedAt` | timestamp, nullable | Set once, inside the linking transaction. |
-| `createdAt` | timestamp | Creation time. |
-
-Linking uses one Prisma transaction per redemption:
-
-1. Read the code record and check direction, `usedAt` and `expiresAt`.
-2. Check that neither account is already linked (clear error messages).
-3. Claim the code with `UPDATE … WHERE id = ? AND usedAt IS NULL`. Only one transaction can win.
-4. Insert the link. The unique indexes on `discordUserId` and `robloxUserId` are the final guard when two requests race. A unique violation rolls back the transaction, including the code claim, and returns `409`.
-
-The tests delete rows directly, so no cleanup job is needed for the system to work. Old expired or used code rows can be deleted at any time, for example with a scheduled `DELETE FROM verification_codes WHERE "expiresAt" < now() - interval '1 day'`.
+- The plain code is never saved. Only its SHA-256 hash is stored.
+- The API and the bot are separate processes, so every change takes a lock file (`data/db.json.lock`), re-reads the file, checks the rules and writes the new file with an atomic rename. If a check fails, the file is not changed. A crash leaves the old file intact. A lock left by a crashed process is removed after 15 seconds.
+- `data/db.json` is in `.gitignore`. Do not commit it: it holds Discord and Roblox account IDs, and a `git pull` would overwrite changes made by the bot. Back it up by copying the file.
+- Old expired or used entries stay in `codes` until you delete them. You can remove entries with `usedAt` or `expiresAt` older than a day at any time while the bot and API are stopped.
 
 ---
 
@@ -491,7 +471,7 @@ The tests delete rows directly, so no cleanup job is needed for the system to wo
 - **Secrets stay server-side.** `ROBLOX_API_SECRET` lives in the server Script's attributes (or its constants) and is never replicated. `LinkGui.client.lua` has no secrets and only calls two RemoteFunctions. `BOT_INTERNAL_SECRET` and `DISCORD_TOKEN` exist only in the API/bot environment.
 - **Request authentication.** HMAC-SHA256 over method, path, timestamp, nonce and raw body; constant-time comparison; 5-minute timestamp window; one-time nonces.
 - **Codes.** 8 characters from a 31-character unambiguous alphabet (about 39 bits), generated with `crypto.randomInt`, stored only as SHA-256 hashes, expire after 5 minutes, work once, and are bound to a direction and one account.
-- **Duplicates.** Unique indexes plus in-transaction checks.
+- **Duplicates.** Checks and insert happen in one locked write, so two requests cannot link the same account.
 - **Rate limits.** `/link`: 5 per minute per Discord user. `/verify`: 10 per minute per Discord user. API code requests: 5 per minute per Roblox account. API link attempts: 10 per minute per Roblox account. The Roblox server Script also enforces a 3-second cooldown and 3 code requests per minute per player.
 - **Input validation.** The API and bot validate all input; usernames are limited to letters, digits and underscores; embed text is markdown-escaped.
 - **Logs.** JSON lines with request method, path, status and duration, plus link events. Bodies, codes and secrets are never logged.
@@ -499,8 +479,9 @@ The tests delete rows directly, so no cleanup job is needed for the system to wo
 
 Limitations to know:
 
-- The rate limiter and nonce store are **in memory**. If you run several API instances or several bot instances, use one instance or replace them with a shared store (for example Redis).
-- `pendingLinks` (the map used to edit the original `/link` reply) is also per bot process. With several bot processes, the confirmation DM still works when the notification reaches another process, but the reply edit only happens on the process that handled `/link`.
+- The JSON file store is for **one API process and one bot process** that share a local file. Do not run several API or bot instances on the same file, and do not put the file on a network drive.
+- The rate limiter and nonce store are **in memory**. They reset when the process restarts.
+- `pendingLinks` (the map used to edit the original `/link` reply) is also per bot process. After a bot restart the confirmation DM still works, but the old `/link` reply is not edited.
 - Codes are short-lived and rate-limited, but not device-bound. A player who shares a code within 5 minutes lets someone else claim the link. The code is visible only to its owner (ephemeral reply in Discord, in-game panel in Roblox).
 - `/whois` lets any Discord user see the Roblox account linked to a Discord user. That is its purpose; remove the command from `apps/bot/src/commands/index.ts` if you do not want it.
 
@@ -508,99 +489,66 @@ Limitations to know:
 
 ## Deployment
 
-The system has three parts: **PostgreSQL**, the **API**, and the **bot**. The bot and API can run on the same machine or in separate containers on a private network.
+The system has two processes: the **API** and the **bot**. They share `data/db.json`, so run both on the same machine or container (for example on a bot hosting panel).
 
-### 1. Database
+1. **Get the files and install.**
 
-Use a managed PostgreSQL (for example Neon, Supabase, RDS, Azure Database, Cloud SQL) or your own server. Create a database and a user, set `DATABASE_URL`, then run the migration:
+   ```bash
+   git clone https://github.com/lineddots/discord-bot roblox-discord-link
+   cd roblox-discord-link
+   npm ci
+   ```
 
-```bash
-npm ci
-npm run db:migrate        # npx prisma migrate deploy
-```
+2. **Environment.** Set these in `.env` or in the panel's environment variables (panel values win over `.env`):
 
-### 2. Build
+   ```dotenv
+   NODE_ENV=production
+   PORT=3000
+   ROBLOX_API_SECRET=<openssl rand -hex 32>
+   BOT_INTERNAL_URL=http://127.0.0.1:3001
+   BOT_INTERNAL_SECRET=<openssl rand -hex 32>
+   BOT_NOTIFY_HOST=127.0.0.1
+   BOT_NOTIFY_PORT=3001
+   DISCORD_TOKEN=<bot token>
+   DISCORD_CLIENT_ID=<application id>
+   # DISCORD_GUILD_ID=<guild id>   optional, instant command registration
+   # DATA_FILE=data/db.json         optional
+   LOG_LEVEL=info
+   ```
 
-```bash
-npm run build             # shared -> apps/api/dist -> apps/bot/dist
-```
+3. **Start.** Use the panel startup command:
 
-### 3. Environment (production)
+   ```bash
+   npm install && node start.js
+   ```
 
-```dotenv
-NODE_ENV=production
-DATABASE_URL=postgresql://USER:PASSWORD@DB_HOST:5432/DB_NAME?schema=public&sslmode=require
-PORT=3000
-ROBLOX_API_SECRET=<openssl rand -hex 32>
-BOT_INTERNAL_URL=http://127.0.0.1:3001
-BOT_INTERNAL_SECRET=<openssl rand -hex 32>
-BOT_NOTIFY_HOST=127.0.0.1
-BOT_NOTIFY_PORT=3001
-DISCORD_TOKEN=<bot token>
-DISCORD_CLIENT_ID=<application id>
-LOG_LEVEL=info
-```
+   `node start.js` builds the code, starts the API and starts the bot. The bot registers the slash commands on every start. No database is needed.
 
-- On one machine: keep `BOT_INTERNAL_URL=http://127.0.0.1:3001` and `BOT_NOTIFY_HOST=127.0.0.1`. Do **not** expose port 3001 to the internet.
-- In containers: set `BOT_INTERNAL_URL=http://bot:3001` (service name) and `BOT_NOTIFY_HOST=0.0.0.0`, and do not publish port 3001 outside the private network.
+   Keep the `data` folder (or the folder named in `DATA_FILE`) on a persistent disk, and back up `data/db.json` regularly.
 
-### 4. Run the processes
+   If your panel restarts the process often, `npm install` on each start is fine. To skip it, run `npm ci && npm run build` once and start with `node apps/api/dist/server.js` and `node apps/bot/dist/index.js` under a process supervisor.
 
-Run each process under a supervisor (systemd, PM2, Docker, Kubernetes) with restart-on-failure:
+4. **HTTPS for the Roblox game.** Live Roblox servers only call HTTPS. Put the API behind a reverse proxy with a certificate (Caddy, Nginx, or your cloud load balancer) and expose only the API port.
 
-```bash
-# API
-node apps/api/dist/server.js
+   Caddy example:
 
-# Bot
-node apps/bot/dist/index.js
-```
+   ```
+   link.example.com {
+       reverse_proxy 127.0.0.1:3000
+   }
+   ```
 
-Both handle `SIGINT`/`SIGTERM` and shut down cleanly. Example systemd unit (API):
+   - Health check path for load balancers: `GET /health` (no authentication).
+   - Do not proxy `/internal/...`; that path exists only on the bot's private port 3001.
+   - Then set `ApiBaseUrl` on `LinkServer` to `https://link.example.com`.
 
-```ini
-[Unit]
-Description=Roblox Discord Link API
-After=network.target
+5. **Roblox place.**
 
-[Service]
-WorkingDirectory=/opt/roblox-discord-link
-EnvironmentFile=/opt/roblox-discord-link/.env
-ExecStart=/usr/bin/node apps/api/dist/server.js
-Restart=always
-RestartSec=3
+   1. Sync or paste the scripts (see [Roblox setup](#roblox-setup)).
+   2. Set the `ApiBaseUrl` attribute to your HTTPS URL and `ApiSecret` to the production `ROBLOX_API_SECRET`.
+   3. Turn on **Allow HTTP Requests** and publish the place.
 
-[Install]
-WantedBy=multi-user.target
-```
-
-Use a second unit with `ExecStart=/usr/bin/node apps/bot/dist/index.js`.
-
-### 5. HTTPS for the Roblox game
-
-Live Roblox servers only call HTTPS. Put the API behind a reverse proxy with a certificate (Caddy, Nginx, or your cloud load balancer) and expose only the API port.
-
-Caddy example:
-
-```
-link.example.com {
-    reverse_proxy 127.0.0.1:3000
-}
-```
-
-- Health check path for load balancers: `GET /health` (no authentication).
-- Do not proxy `/internal/...`; that path exists only on the bot's private port.
-- Then set `ApiBaseUrl` on `LinkServer` to `https://link.example.com`.
-
-### 6. Roblox place
-
-1. Sync or paste the scripts (see [Roblox setup](#roblox-setup)).
-2. Set the `ApiBaseUrl` attribute to your HTTPS URL and `ApiSecret` to the production `ROBLOX_API_SECRET`.
-3. Turn on **Allow HTTP Requests** and publish the place.
-
-### 7. Discord commands
-
-The bot registers the slash commands when it starts. To deploy them without starting the bot, run `npm run bot:deploy`. Set `DISCORD_GUILD_ID` for an instant guild-only update, then deploy globally without it when you are ready.
+6. **Discord commands.** The bot registers them on each start. You can also run `npm run bot:deploy` once per environment. Set `DISCORD_GUILD_ID` for an instant guild-only update, then start without it when you are ready to publish globally.
 
 ### Rotating secrets
 
@@ -610,7 +558,7 @@ The bot registers the slash commands when it starts. To deploy them without star
 
 ### Backups
 
-Back up `account_links` (the links) and, if you want zero disruption for players with open codes, `verification_codes`. Links survive any restart or redeploy.
+Copy `data/db.json`. It holds all links. Links survive any restart or redeploy as long as the data file is kept.
 
 ---
 
@@ -618,6 +566,7 @@ Back up `account_links` (the links) and, if you want zero disruption for players
 
 | Symptom | Cause and fix |
 | ------- | ------------- |
+| `[dev] DATABASE_URL is not set` | This message is from an old version. Update the code (`git pull`), then start again. The current version needs no database. |
 | Roblox panel: "Account linking is not available right now." | `LinkServer` is not configured. Add the `ApiBaseUrl` and `ApiSecret` attributes (secret ≥ 32 characters). Check the server output for the `[AccountLink]` warning. |
 | Roblox panel: "Could not reach the linking server." | In Studio: enable **Allow HTTP Requests** and check the API is running. In a live game: the URL must be public `https://`. Check the API URL and the reverse proxy. |
 | API returns `401 UNAUTHORIZED` for every Roblox request | `ApiSecret` on `LinkServer` does not equal `ROBLOX_API_SECRET`, or the server clock is more than 5 minutes off. Check the API log field `reason` (`bad_signature`, `expired`, `replay`, `missing_headers`). |
@@ -628,11 +577,9 @@ Back up `account_links` (the links) and, if you want zero disruption for players
 | Bot logs `Invalid bot configuration` | A required variable is missing in `.env`. The log lists each missing or invalid variable. |
 | Link works in game but no DM arrives | The user has direct messages closed, or the bot could not reach the user. The link is saved; the user can run `/roblox` or `/linkstatus`. Check the bot log for "Confirmation DM not sent". |
 | The `/link` reply is not edited after linking | The bot was offline or restarted between `/link` and the code submission. The DM is still attempted. Check `BOT_INTERNAL_URL` and `BOT_INTERNAL_SECRET`. |
-| `npm run dev` fails with "Local PostgreSQL did not open ..." | Another program uses the database port, or `.pgdata` is locked by an old `localPostgres` process. Stop the other program, or change the port in `DATABASE_URL` (and `LOCAL_PG_PORT` if you start the database by hand). |
-| `[local-postgres] Failed to start: ... uv_os_get_passwd returned ENOENT` or the local database fails on a hosting panel or container | The helper now handles a missing user entry in `/etc/passwd`. If it still fails (for example when the container runs as root), use a hosted PostgreSQL database: create one with a provider, set `DATABASE_URL` to its address, and start again. The embedded database is meant for development on your own computer. |
-| `npm run dev` fails with "Discord bot will not start" | `DISCORD_TOKEN` or `DISCORD_CLIENT_ID` is empty in `.env`. The API still runs. Fill both values and run `npm run dev` again. |
-| `npm run db:local:start` fails with "port in use" | Another PostgreSQL uses port 5433. Start with `LOCAL_PG_PORT=5434 npm run db:local:start` and change `DATABASE_URL` to the same port. |
-| `prisma migrate deploy` fails to connect | PostgreSQL is not running, or `DATABASE_URL` is wrong. For `db:local:start`, the database is on port 5433. |
-| `test:e2e` fails on the first run | `db:local:start` must be running, `db:migrate` must have been applied, and `.env` must contain `ROBLOX_API_SECRET` and `BOT_INTERNAL_SECRET`. |
+| `Timed out waiting for the data file lock` | Another process holds the lock, or a lock file was left behind. Make sure only one API and one bot use the data file, then delete `data/db.json.lock` if it is older than a few seconds. |
+| `The data file ... is not valid JSON` | The file was edited by hand and is broken. Fix the JSON or restore a backup. |
+| `npm warn install-scripts ... esbuild` | npm blocked the esbuild install script. Run `npm install-scripts approve esbuild` or `npm rebuild esbuild`. The lockfile already lists the approved version. |
+| `test:e2e` fails | Run `npm install` first. The test needs `.env` with `ROBLOX_API_SECRET` and `BOT_INTERNAL_SECRET`. It uses `data/e2e-test.json`, not your real data. |
 
 For more Roblox-specific help, see [apps/roblox/README.md](apps/roblox/README.md).

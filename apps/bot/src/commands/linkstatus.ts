@@ -1,6 +1,6 @@
 import { EmbedBuilder, SlashCommandBuilder, type ChatInputCommandInteraction } from 'discord.js';
 import { getActiveCodeForDiscordUser, getLinkByDiscordUser } from '@linkbot/shared';
-import { prisma } from '../db.js';
+import { store } from '../store.js';
 import { logger } from '../logger.js';
 import {
   COLORS,
@@ -21,7 +21,7 @@ export const data = new SlashCommandBuilder()
 
 export async function execute(interaction: ChatInputCommandInteraction): Promise<void> {
   try {
-    const link = await getLinkByDiscordUser(prisma, interaction.user.id);
+    const link = await getLinkByDiscordUser(store, interaction.user.id);
 
     if (link) {
       const unix = unixSeconds(link.linkedAt);
@@ -39,7 +39,7 @@ export async function execute(interaction: ChatInputCommandInteraction): Promise
       return;
     }
 
-    const activeCode = await getActiveCodeForDiscordUser(prisma, interaction.user.id);
+    const activeCode = await getActiveCodeForDiscordUser(store, interaction.user.id);
     const parts = ['Your Discord account is **not linked** to a Roblox account.'];
     if (activeCode) {
       parts.push(

@@ -2,16 +2,16 @@
  * End-to-end test of the whole linking workflow.
  *
  * It runs the real Express API, the real bot command handlers, the real bot
- * notification server, and a real PostgreSQL database (DATABASE_URL in .env).
+ * notification server, and the JSON data file (data/e2e-test.json).
  * Only the Discord transport is faked: slash commands run through
  * FakeInteraction objects and DMs are captured in memory.
  *
  *   npm run test:e2e
  *
- * The test deletes all rows in account_links and verification_codes first.
- * Use a local or test database, never production.
+ * The test clears data/e2e-test.json first. Real link data is not touched.
  */
 import 'dotenv/config';
+import './setupTestEnv.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -19,7 +19,6 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { PrismaClient } from '@prisma/client';
 import { EmbedBuilder, MessageFlags, type ChatInputCommandInteraction, type MessageCreateOptions } from 'discord.js';
 import {
   buildRobloxSignature,
@@ -27,11 +26,13 @@ import {
   createRobloxAuthHeaders,
   hashCode,
   type Logger,
+  type StoredCode,
+  type StoredLink,
 } from '@linkbot/shared';
 import { createApp } from '../apps/api/src/app.js';
 import { loadApiConfig, type ApiConfig } from '../apps/api/src/config.js';
 import { commands, commandMap } from '../apps/bot/src/commands/index.js';
-import { prisma as botPrisma } from '../apps/bot/src/db.js';
+import { store } from '../apps/bot/src/store.js';
 import { linkCodeLimiter, verifyAttemptLimiter } from '../apps/bot/src/limiters.js';
 import { pendingLinks } from '../apps/bot/src/pendingLinks.js';
 import { startNotifyServer, type NotifyServer } from '../apps/bot/src/notifyServer.js';
@@ -63,6 +64,79 @@ const U = {
   verifyRate: d(32),
   direction: d(33),
 };
+
+// ---------------------------------------------------------------------------
+// Store helpers (read from the JSON data file)
+// ---------------------------------------------------------------------------
+
+interface LinkWhere {
+  discordUserId?: string;
+  robloxUserId?: string;
+}
+
+interface CodeWhere {
+  codeHash?: string;
+  discordUserId?: string;
+  robloxUserId?: string;
+}
+
+interface CodeView {
+  id: string;
+  codeHash: string;
+  direction: string;
+  discordUserId: string | null;
+  discordUsername: string | null;
+  robloxUserId: string | null;
+  robloxUsername: string | null;
+  expiresAt: Date;
+  usedAt: Date | null;
+  createdAt: Date;
+}
+
+function matchesLink(where: LinkWhere): (link: StoredLink) => boolean {
+  return (link) =>
+    (where.discordUserId === undefined || link.discordUserId === where.discordUserId) &&
+    (where.robloxUserId === undefined || link.robloxUserId === where.robloxUserId);
+}
+
+function matchesCode(where: CodeWhere): (code: StoredCode) => boolean {
+  return (code) =>
+    (where.codeHash === undefined || code.codeHash === where.codeHash) &&
+    (where.discordUserId === undefined || code.discordUserId === where.discordUserId) &&
+    (where.robloxUserId === undefined || code.robloxUserId === where.robloxUserId);
+}
+
+function toCodeView(code: StoredCode): CodeView {
+  return {
+    ...code,
+    expiresAt: new Date(code.expiresAt),
+    usedAt: code.usedAt ? new Date(code.usedAt) : null,
+    createdAt: new Date(code.createdAt),
+  };
+}
+
+async function findLink(where: LinkWhere): Promise<StoredLink | null> {
+  return store.read((data) => data.links.find(matchesLink(where)) ?? null);
+}
+
+async function findLinks(where: LinkWhere): Promise<StoredLink[]> {
+  return store.read((data) => data.links.filter(matchesLink(where)));
+}
+
+async function countLinks(where: LinkWhere): Promise<number> {
+  return store.read((data) => data.links.filter(matchesLink(where)).length);
+}
+
+async function findCode(where: CodeWhere): Promise<CodeView | null> {
+  return store.read((data) => {
+    const code = data.codes.find(matchesCode(where));
+    return code ? toCodeView(code) : null;
+  });
+}
+
+async function findCodes(where: CodeWhere): Promise<CodeView[]> {
+  return store.read((data) => data.codes.filter(matchesCode(where)).map(toCodeView));
+}
 
 // ---------------------------------------------------------------------------
 // Fake Discord interaction
@@ -240,7 +314,6 @@ async function step(name: string, fn: () => Promise<void> | void): Promise<void>
 
 async function main(): Promise<void> {
   const baseConfig = loadApiConfig();
-  const prisma = new PrismaClient({ datasourceUrl: baseConfig.databaseUrl });
 
   // Closed-DM simulation and captured DMs.
   const dms: { userId: string; payload: MessageCreateOptions }[] = [];
@@ -274,7 +347,7 @@ async function main(): Promise<void> {
     botInternalUrl: `http://127.0.0.1:${notify.port}`,
   };
 
-  const app = createApp({ prisma, config, logger: quietLogger });
+  const app = createApp({ store, config, logger: quietLogger });
   const server: Server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const apiPort = (server.address() as AddressInfo).port;
@@ -314,8 +387,7 @@ async function main(): Promise<void> {
 
   try {
     // Start from an empty database so counts and uniqueness are deterministic.
-    await prisma.verificationCode.deleteMany();
-    await prisma.accountLink.deleteMany();
+    await store.clear();
     linkCodeLimiter.reset();
     verifyAttemptLimiter.reset();
     pendingLinks.clear();
@@ -358,7 +430,7 @@ async function main(): Promise<void> {
       assert.match(code1, /^[A-Z2-9]{8}$/);
       assert.doesNotMatch(code1, /[01ILO]/);
 
-      const record = await prisma.verificationCode.findFirst({ where: { discordUserId: U.one } });
+      const record = await findCode({ discordUserId: U.one });
       assert.ok(record, 'a code row must exist');
       assert.equal(record.direction, 'DISCORD_TO_ROBLOX');
       assert.equal(record.discordUsername, 'disco_one');
@@ -400,9 +472,10 @@ async function main(): Promise<void> {
     await step('Method 1: an expired code is rejected and the accounts stay unlinked', async () => {
       const linkExpired = await runCommand('link', U.two, 'disco_two');
       const expiredCode = extractCode(linkExpired);
-      await prisma.verificationCode.updateMany({
-        where: { discordUserId: U.two },
-        data: { expiresAt: new Date(Date.now() - 1000) },
+      await store.transact((data) => {
+        for (const code of data.codes) {
+          if (code.discordUserId === U.two) code.expiresAt = new Date(Date.now() - 1000).toISOString();
+        }
       });
 
       const result = await submitFromRoblox(expiredCode, r(50), 'PlayerFifty');
@@ -410,8 +483,8 @@ async function main(): Promise<void> {
       assert.equal(result.body.error?.code, 'CODE_EXPIRED');
       assert.match(result.body.error?.message ?? '', /expired/i);
 
-      assert.equal(await prisma.accountLink.count({ where: { discordUserId: U.two } }), 0);
-      const record = await prisma.verificationCode.findFirst({ where: { discordUserId: U.two } });
+      assert.equal(await countLinks({ discordUserId: U.two }), 0);
+      const record = await findCode({ discordUserId: U.two });
       assert.equal(record?.usedAt, null, 'an expired code must not be marked as used');
       assert.equal(dmsFor(U.two).length, 0, 'no confirmation DM for an expired code');
       assert.equal(linkExpired.edits.length, 0, 'the /link reply must not be edited for an expired code');
@@ -427,7 +500,7 @@ async function main(): Promise<void> {
       const wrongDirection = await submitFromRoblox(robloxCode.body.code!, r(52), 'PlayerFiftyTwo');
       assert.equal(wrongDirection.status, 400);
       assert.equal(wrongDirection.body.error?.code, 'INVALID_CODE');
-      assert.equal(await prisma.accountLink.count({ where: { robloxUserId: r(52) } }), 0);
+      assert.equal(await countLinks({ robloxUserId: r(52) }), 0);
     });
 
     // =======================================================================
@@ -448,13 +521,13 @@ async function main(): Promise<void> {
       assert.ok(result.body.link?.linkedAt);
       assert.match(result.body.message ?? '', /@disco_one/);
 
-      const saved = await prisma.accountLink.findUnique({ where: { discordUserId: U.one } });
+      const saved = await findLink({ discordUserId: U.one });
       assert.ok(saved);
       assert.equal(saved.robloxUserId, r(1));
       assert.equal(saved.robloxUsername, 'PlayerOne');
       assert.equal(saved.discordUsername, 'disco_one');
 
-      const record = await prisma.verificationCode.findUnique({ where: { codeHash: hashCode(code1Retry) } });
+      const record = await findCode({ codeHash: hashCode(code1Retry) });
       assert.ok(record?.usedAt, 'the code must be marked as used');
       assert.ok(record.expiresAt > record.createdAt);
     });
@@ -479,7 +552,7 @@ async function main(): Promise<void> {
       const replay = await submitFromRoblox(code1Retry, r(53), 'PlayerFiftyThree');
       assert.equal(replay.status, 409);
       assert.equal(replay.body.error?.code, 'CODE_USED');
-      assert.equal(await prisma.accountLink.count({ where: { robloxUserId: r(53) } }), 0);
+      assert.equal(await countLinks({ robloxUserId: r(53) }), 0);
     });
 
     await step('Commands after linking: /roblox, /whois and /linkstatus show the linked account', async () => {
@@ -510,9 +583,9 @@ async function main(): Promise<void> {
       const verify = await runCommand('verify', U.one, 'disco_one', { strings: { code: codeForNine.body.code! } });
       assert.match(lastReplyText(verify), /already linked/i);
 
-      const nineRecord = await prisma.verificationCode.findUnique({ where: { codeHash: hashCode(codeForNine.body.code!) } });
+      const nineRecord = await findCode({ codeHash: hashCode(codeForNine.body.code!) });
       assert.equal(nineRecord?.usedAt, null, 'a rejected verify must not consume the code');
-      assert.equal(await prisma.accountLink.count({ where: { robloxUserId: r(9) } }), 0);
+      assert.equal(await countLinks({ robloxUserId: r(9) }), 0);
     });
 
     // =======================================================================
@@ -526,7 +599,7 @@ async function main(): Promise<void> {
       assert.match(result.body.code ?? '', /^[A-Z2-9]{8}$/);
       assert.equal(result.body.expiresInSeconds, 300);
 
-      const record = await prisma.verificationCode.findUnique({ where: { codeHash: hashCode(result.body.code!) } });
+      const record = await findCode({ codeHash: hashCode(result.body.code!) });
       assert.ok(record);
       assert.equal(record.direction, 'ROBLOX_TO_DISCORD');
       assert.equal(record.robloxUserId, r(2));
@@ -547,14 +620,14 @@ async function main(): Promise<void> {
       assert.match(lastReplyText(verify), /Roblox User ID: `910000002`/);
       assert.equal(dmsFor(U.two).length, 0, 'method 2 confirms in the /verify reply, not by DM');
 
-      const saved = await prisma.accountLink.findUnique({ where: { discordUserId: U.two } });
+      const saved = await findLink({ discordUserId: U.two });
       assert.ok(saved);
       assert.equal(saved.robloxUserId, r(2));
       assert.equal(saved.robloxUsername, 'PlayerTwo');
       assert.equal(saved.discordUserId, U.two);
       assert.equal(saved.discordUsername, 'disco_two');
 
-      const record = await prisma.verificationCode.findUnique({ where: { codeHash: hashCode(code) } });
+      const record = await findCode({ codeHash: hashCode(code) });
       assert.ok(record?.usedAt, 'the code must be marked as used');
     });
 
@@ -579,7 +652,7 @@ async function main(): Promise<void> {
 
       const second = await runCommand('verify', U.looker, 'looker', { strings: { code } });
       assert.match(lastReplyText(second), /already used/i);
-      assert.equal(await prisma.accountLink.count({ where: { discordUserId: U.looker } }), 0);
+      assert.equal(await countLinks({ discordUserId: U.looker }), 0);
     });
 
     await step('Method 2: /verify accepts lowercase input with spaces and a dash', async () => {
@@ -591,7 +664,7 @@ async function main(): Promise<void> {
       assert.match(lastReplyText(verify), /Roblox account linked/);
       assert.match(lastReplyText(verify), /PlayerFour/);
 
-      const saved = await prisma.accountLink.findUnique({ where: { discordUserId: U.four } });
+      const saved = await findLink({ discordUserId: U.four });
       assert.equal(saved?.robloxUserId, r(4));
     });
 
@@ -601,7 +674,7 @@ async function main(): Promise<void> {
 
       const verify = await runCommand('verify', U.direction, 'disco_direction', { strings: { code: discordCode } });
       assert.match(lastReplyText(verify), /invalid/i);
-      assert.equal(await prisma.accountLink.count({ where: { discordUserId: U.direction } }), 0);
+      assert.equal(await countLinks({ discordUserId: U.direction }), 0);
 
       // The code still works for its real direction.
       const result = await submitFromRoblox(discordCode, r(33), 'PlayerThirtyThree');
@@ -623,9 +696,9 @@ async function main(): Promise<void> {
 
       const verify = await runCommand('verify', U.six, 'disco_six', { strings: { code: codeForFive } });
       assert.match(lastReplyText(verify), /already linked/i);
-      assert.equal(await prisma.accountLink.count({ where: { discordUserId: U.six } }), 0);
+      assert.equal(await countLinks({ discordUserId: U.six }), 0);
 
-      const record = await prisma.verificationCode.findUnique({ where: { codeHash: hashCode(codeForFive) } });
+      const record = await findCode({ codeHash: hashCode(codeForFive) });
       assert.equal(record?.usedAt, null, 'the code must stay unused after the rejected attempt');
     });
 
@@ -641,9 +714,9 @@ async function main(): Promise<void> {
       const submit = await submitFromRoblox(codeForSeven, r(8), 'PlayerEight');
       assert.equal(submit.status, 409);
       assert.equal(submit.body.error?.code, 'DISCORD_ALREADY_LINKED');
-      assert.equal(await prisma.accountLink.count({ where: { robloxUserId: r(8) } }), 0);
+      assert.equal(await countLinks({ robloxUserId: r(8) }), 0);
 
-      const record = await prisma.verificationCode.findUnique({ where: { codeHash: hashCode(codeForSeven) } });
+      const record = await findCode({ codeHash: hashCode(codeForSeven) });
       assert.equal(record?.usedAt, null, 'the code must stay unused after the rejected attempt');
 
       const linkAgain = await runCommand('link', U.seven, 'disco_seven');
@@ -655,7 +728,7 @@ async function main(): Promise<void> {
       const unlink = await runCommand('unlink', U.seven, 'disco_seven');
       assert.match(lastReplyText(unlink), /no longer linked/i);
       assert.match(lastReplyText(unlink), /PlayerSeven/);
-      assert.equal(await prisma.accountLink.count({ where: { discordUserId: U.seven } }), 0);
+      assert.equal(await countLinks({ discordUserId: U.seven }), 0);
 
       const again = await runCommand('unlink', U.seven, 'disco_seven');
       assert.match(lastReplyText(again), /not linked to a Roblox account/i);
@@ -664,7 +737,7 @@ async function main(): Promise<void> {
       const submit = await submitFromRoblox(codeForSeven, r(8), 'PlayerEight');
       assert.equal(submit.status, 410);
       assert.equal(submit.body.error?.code, 'CODE_EXPIRED');
-      assert.equal(await prisma.accountLink.count({ where: { robloxUserId: r(8) } }), 0);
+      assert.equal(await countLinks({ robloxUserId: r(8) }), 0);
       assert.equal(dmsFor(U.seven).length, 0, 'the old pending /link reply was cancelled by /unlink');
     });
 
@@ -677,7 +750,7 @@ async function main(): Promise<void> {
       assert.equal(submit.body.link?.discordUserId, U.seven);
       assert.equal(submit.body.link?.robloxUserId, r(8));
 
-      const saved = await prisma.accountLink.findUnique({ where: { discordUserId: U.seven } });
+      const saved = await findLink({ discordUserId: U.seven });
       assert.equal(saved?.robloxUserId, r(8));
       assert.equal(saved?.robloxUsername, 'PlayerEight');
 
@@ -703,7 +776,7 @@ async function main(): Promise<void> {
       const submit = await submitFromRoblox(codeNine, r(18), 'PlayerEighteen');
       assert.equal(submit.status, 410);
       assert.equal(submit.body.error?.code, 'CODE_EXPIRED');
-      assert.equal(await prisma.accountLink.count({ where: { discordUserId: U.nine } }), 0);
+      assert.equal(await countLinks({ discordUserId: U.nine }), 0);
     });
 
     // =======================================================================
@@ -750,7 +823,7 @@ async function main(): Promise<void> {
       });
       assert.equal(tampered.status, 401);
 
-      assert.equal(await prisma.accountLink.count({ where: { robloxUserId: r(60) } }), 0);
+      assert.equal(await countLinks({ robloxUserId: r(60) }), 0);
     });
 
     await step('API authentication: a valid request is accepted once and the same nonce is rejected on replay', async () => {
@@ -783,7 +856,7 @@ async function main(): Promise<void> {
       // Numeric UserIds are accepted and stored as strings.
       const numeric = await apiPost('/api/roblox/codes', { robloxUserId: 910000063, robloxUsername: 'PlayerSixtyThree' });
       assert.equal(numeric.status, 201);
-      const record = await prisma.verificationCode.findUnique({ where: { codeHash: hashCode(numeric.body.code!) } });
+      const record = await findCode({ codeHash: hashCode(numeric.body.code!) });
       assert.equal(record?.robloxUserId, r(63));
     });
 
@@ -813,7 +886,7 @@ async function main(): Promise<void> {
       assert.match(lastReplyText(interactions[5]!), /Too many linking codes requested/i);
       assert.equal(interactions[5]!.replies[0]!.embeds, undefined, 'the rate-limited reply is plain text');
 
-      const rows = await prisma.verificationCode.findMany({ where: { discordUserId: U.linkRate } });
+      const rows = await findCodes({ discordUserId: U.linkRate });
       assert.equal(rows.length, 5, 'the 6th request must not create a code');
       const active = rows.filter((row) => row.usedAt === null && row.expiresAt.getTime() > Date.now());
       assert.equal(active.length, 1, 'only the newest code stays active');
@@ -840,7 +913,7 @@ async function main(): Promise<void> {
       assert.equal(blocked.body.error?.code, 'RATE_LIMITED');
       assert.ok(Number(blocked.headers.get('retry-after')) >= 1, 'Retry-After header must be set');
 
-      const rows = await prisma.verificationCode.findMany({ where: { robloxUserId: r(64) } });
+      const rows = await findCodes({ robloxUserId: r(64) });
       assert.equal(rows.length, 5);
     });
 
@@ -872,10 +945,10 @@ async function main(): Promise<void> {
       const loser = a.status === 409 ? a : b;
       assert.equal(loser.body.error?.code, 'CODE_USED');
 
-      const links = await prisma.accountLink.findMany({ where: { discordUserId: d(41) } });
+      const links = await findLinks({ discordUserId: d(41) });
       assert.equal(links.length, 1);
       const otherRobloxId = links[0]!.robloxUserId === r(66) ? r(67) : r(66);
-      assert.equal(await prisma.accountLink.count({ where: { robloxUserId: otherRobloxId } }), 0);
+      assert.equal(await countLinks({ robloxUserId: otherRobloxId }), 0);
       assert.equal(dmsFor(d(41)).length, 1, 'only the winning link sends a DM');
     });
 
@@ -895,12 +968,12 @@ async function main(): Promise<void> {
       const loser = a.status === 200 ? b : a;
       assert.equal(loser.body.error?.code, 'ROBLOX_ALREADY_LINKED');
 
-      const links = await prisma.accountLink.findMany({ where: { robloxUserId: r(68) } });
+      const links = await findLinks({ robloxUserId: r(68) });
       assert.equal(links.length, 1);
       assert.equal(links[0]!.discordUserId, winner.body.link?.discordUserId);
 
       const loserCode = winner === a ? codeB : codeA;
-      const loserRecord = await prisma.verificationCode.findUnique({ where: { codeHash: hashCode(loserCode) } });
+      const loserRecord = await findCode({ codeHash: hashCode(loserCode) });
       assert.equal(loserRecord?.usedAt, null, 'the losing transaction must roll back its code claim');
     });
 
@@ -918,12 +991,12 @@ async function main(): Promise<void> {
       assert.equal(Number(aWon) + Number(bWon), 1, 'exactly one /verify must succeed');
       assert.match(lastReplyText(aWon ? b : a), /already linked/i);
 
-      const links = await prisma.accountLink.findMany({ where: { discordUserId: raceUser } });
+      const links = await findLinks({ discordUserId: raceUser });
       assert.equal(links.length, 1);
       assert.equal(links[0]!.robloxUserId, aWon ? r(69) : r(70));
 
       const loserCode = aWon ? codeB : codeA;
-      const loserRecord = await prisma.verificationCode.findUnique({ where: { codeHash: hashCode(loserCode) } });
+      const loserRecord = await findCode({ codeHash: hashCode(loserCode) });
       assert.equal(loserRecord?.usedAt, null, 'the losing transaction must roll back its code claim');
     });
 
@@ -940,7 +1013,7 @@ async function main(): Promise<void> {
       assert.equal(result.status, 200);
       assert.equal(result.body.ok, true);
 
-      const saved = await prisma.accountLink.findUnique({ where: { discordUserId: U.closedDm } });
+      const saved = await findLink({ discordUserId: U.closedDm });
       assert.equal(saved?.robloxUserId, r(71));
       assert.equal(dmsFor(U.closedDm).length, 0, 'no DM was delivered');
       assert.equal(link.edits.length, 1, 'the /link reply must still be edited');
@@ -1011,8 +1084,6 @@ async function main(): Promise<void> {
   } finally {
     server.close();
     await notify.close();
-    await prisma.$disconnect();
-    await botPrisma.$disconnect();
   }
 }
 
