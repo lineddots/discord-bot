@@ -90,7 +90,8 @@ In both methods:
 │   ├── bot/                              discord.js bot
 │   │   └── src/
 │   │       ├── commands/                 link, verify, unlink, whois, roblox, linkstatus
-│   │       ├── deployCommands.ts         Registers the slash commands
+│   │       ├── deployCommands.ts         CLI to register the slash commands (`npm run bot:deploy`)
+│   │       ├── registerCommands.ts       Registers the slash commands with Discord
 │   │       ├── index.ts                  Bot entry point (gateway + notification server)
 │   │       ├── notifications.ts          Confirmation edit + DM
 │   │       ├── notifyServer.ts           Internal HTTP endpoint called by the API
@@ -209,13 +210,13 @@ npm run build
 
    This is Discord's normal bot invite. It is not Roblox OAuth and there is no user login.
 
-5. Register the slash commands:
+5. Slash commands. The bot registers the slash commands automatically every time it starts (`npm run dev`, `npm run bot:dev` or `npm run bot:start`). To register them without starting the bot, run:
 
    ```bash
    npm run bot:deploy
    ```
 
-   For instant command updates during development, set `DISCORD_GUILD_ID` in `.env` and run the command again. Remove `DISCORD_GUILD_ID` (or empty it) and run it again to publish globally.
+   For instant command updates during development, set `DISCORD_GUILD_ID` in `.env` and start the bot again. Remove `DISCORD_GUILD_ID` (or empty it) and start it again to publish globally.
 
 ---
 
@@ -250,17 +251,18 @@ Start everything with one command:
 npm run dev
 ```
 
+Or with plain Node.js: `node start.js` (runs the same steps as `npm run dev`).
+
 `npm run dev` does these steps in order:
 
 1. **Database.** If `DATABASE_URL` points at this machine (for example `127.0.0.1:5433`) and nothing listens there, it starts the embedded PostgreSQL helper automatically. Data stays in `.pgdata`. If a database already listens on that address, it uses it. A remote database in `DATABASE_URL` is used as-is; make sure it is reachable.
 2. **Migrations.** Runs `prisma migrate deploy`.
 3. **Build.** Compiles the shared package, the API and the bot.
-4. **Slash commands.** Registers the Discord commands with the token and Application ID from `.env`. This is skipped if `DISCORD_TOKEN` or `DISCORD_CLIENT_ID` is empty.
-5. **API and bot.** Starts the API on `PORT` (default `3000`) and the Discord bot. If `DISCORD_TOKEN` or `DISCORD_CLIENT_ID` is empty, the bot is skipped with a message and the database and API keep running.
+4. **API and bot.** Starts the API on `PORT` (default `3000`) and the Discord bot. The bot registers the slash commands itself when it starts. If `DISCORD_TOKEN` or `DISCORD_CLIENT_ID` is empty, the bot is skipped with a message and the database and API keep running.
 
 Press **Ctrl+C** once to stop the API, the bot and the local database.
 
-The API starts on `http://localhost:3000`. `GET /health` returns `{"ok":true,"status":"ok"}`. The bot logs `Discord bot is ready` and `Internal notification server is listening` when it is online.
+The API starts on `http://localhost:3000`. `GET /health` returns `{"ok":true,"status":"ok"}`. The bot logs `Registered Discord slash commands`, `Discord bot is ready` and `Internal notification server is listening` when it is online.
 
 If the bot is offline when a Method 1 link completes, the link still succeeds. The API logs a warning and the in-game panel shows success. The bot only edits the `/link` reply and sends the DM when it is reachable.
 
@@ -272,7 +274,7 @@ Each part also has its own script:
 npm run db:local:start    # embedded PostgreSQL on 127.0.0.1:5433 (keep the terminal open)
 npm run db:migrate        # apply migrations
 npm run build             # compile shared, API and bot
-npm run bot:deploy        # register the slash commands (first start and after command changes)
+npm run bot:deploy        # register the slash commands without starting the bot (optional)
 npm run api:dev           # API with auto-reload
 npm run bot:dev           # Discord bot with auto-reload
 ```
@@ -598,7 +600,7 @@ link.example.com {
 
 ### 7. Discord commands
 
-Run `npm run bot:deploy` once per environment (and again whenever the command definitions change). Set `DISCORD_GUILD_ID` for an instant guild-only update, then deploy globally without it when you are ready.
+The bot registers the slash commands when it starts. To deploy them without starting the bot, run `npm run bot:deploy`. Set `DISCORD_GUILD_ID` for an instant guild-only update, then deploy globally without it when you are ready.
 
 ### Rotating secrets
 
@@ -622,7 +624,7 @@ Back up `account_links` (the links) and, if you want zero disruption for players
 | In-game: "That code is invalid" for a `/link` code | The code was created by the other method, was mistyped, or a newer `/link` replaced it. Request a new code. |
 | In-game or Discord: "That code has expired" | Codes last 5 minutes. Request a new code. |
 | "Already linked" errors | One account is linked. Run `/unlink` in Discord, then link again. |
-| Slash commands do not appear in Discord | Run `npm run bot:deploy`. Check the bot was invited with the `applications.commands` scope. With global registration, wait up to one hour or set `DISCORD_GUILD_ID` during development. |
+| Slash commands do not appear in Discord | The bot registers them on start: check the bot log for `Registered Discord slash commands` and for errors. You can also run `npm run bot:deploy`. Check the bot was invited with the `applications.commands` scope. With global registration, wait up to one hour or set `DISCORD_GUILD_ID` during development. |
 | Bot logs `Invalid bot configuration` | A required variable is missing in `.env`. The log lists each missing or invalid variable. |
 | Link works in game but no DM arrives | The user has direct messages closed, or the bot could not reach the user. The link is saved; the user can run `/roblox` or `/linkstatus`. Check the bot log for "Confirmation DM not sent". |
 | The `/link` reply is not edited after linking | The bot was offline or restarted between `/link` and the code submission. The DM is still attempted. Check `BOT_INTERNAL_URL` and `BOT_INTERNAL_SECRET`. |

@@ -10,10 +10,10 @@
  *      (hosted or another machine) are used as-is.
  *   2. Apply pending migrations (`prisma migrate deploy`).
  *   3. Build shared, API and bot.
- *   4. Register the Discord slash commands, when Discord credentials are set.
- *   5. Start the API and the bot. If DISCORD_TOKEN or DISCORD_CLIENT_ID is
- *      missing, the API and database still start and the bot is skipped with
- *      a warning.
+ *   4. Start the API and the bot. The bot registers the Discord slash
+ *      commands itself when it starts. If DISCORD_TOKEN or DISCORD_CLIENT_ID
+ *      is missing, the API and database still start and the bot is skipped
+ *      with a warning.
  *
  * Press Ctrl+C once to stop everything (API, bot and the local database).
  */
@@ -175,18 +175,12 @@ async function main(): Promise<void> {
     throw new Error('Build failed.');
   }
 
-  // 4. Slash commands and bot, only when Discord credentials are present.
+  // 4. API and bot, the bot only when Discord credentials are present.
   const hasToken = Boolean(process.env.DISCORD_TOKEN?.trim());
   const hasClientId = Boolean(process.env.DISCORD_CLIENT_ID?.trim());
   const hasDiscord = hasToken && hasClientId;
 
-  if (hasDiscord) {
-    log('Registering Discord slash commands ...');
-    const deployCode = await runToCompletion(process.execPath, [path.join(root, 'apps', 'bot', 'dist', 'deployCommands.js')], 'deploy');
-    if (deployCode !== 0) {
-      throw new Error('Slash command registration failed. Check DISCORD_TOKEN, DISCORD_CLIENT_ID and DISCORD_GUILD_ID in .env.');
-    }
-  } else {
+  if (!hasDiscord) {
     const missing = [!hasToken && 'DISCORD_TOKEN', !hasClientId && 'DISCORD_CLIENT_ID'].filter(Boolean).join(' and ');
     log(`Discord bot will not start: ${missing} ${hasToken || hasClientId ? 'is' : 'are'} not set in .env.`);
     log('The database and API still start. Set the Discord values and run `npm run dev` again to start the bot.');

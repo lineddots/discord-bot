@@ -11,7 +11,7 @@
   ],
   "scripts": {
     "dev": "tsx scripts/dev.ts",
-    "start": "tsx scripts/dev.ts",
+    "start": "node start.js",
     "build": "npm run build -w @linkbot/shared && npm run build -w @linkbot/api && npm run build -w @linkbot/bot",
     "typecheck": "npm run build -w @linkbot/shared && tsc -p apps/api/tsconfig.json --noEmit && tsc -p apps/bot/tsconfig.json --noEmit && tsc -p tests/tsconfig.json --noEmit",
     "prisma:generate": "prisma generate",

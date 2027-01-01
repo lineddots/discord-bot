@@ -1,19 +1,13 @@
-import { REST, Routes } from 'discord.js';
 import { commands } from './commands/index.js';
 import { loadDeployConfig } from './config.js';
+import { registerCommands } from './registerCommands.js';
 
 async function main(): Promise<void> {
   const config = loadDeployConfig();
-  const rest = new REST({ version: '10' }).setToken(config.discordToken);
-  const body = commands.map((command) => command.data.toJSON());
-
-  const route = config.discordGuildId
-    ? Routes.applicationGuildCommands(config.discordClientId, config.discordGuildId)
-    : Routes.applicationCommands(config.discordClientId);
-
-  const result = (await rest.put(route, { body })) as unknown[];
-  const scope = config.discordGuildId ? `in guild ${config.discordGuildId}` : 'globally';
-  console.log(`Registered ${result.length} slash command(s) ${scope}: ${commands.map((command) => `/${command.data.name}`).join(', ')}`);
+  const result = await registerCommands(config);
+  console.log(
+    `Registered ${result.count} slash command(s) ${result.scope}: ${commands.map((command) => `/${command.data.name}`).join(', ')}`,
+  );
 }
 
 main().catch((error: unknown) => {

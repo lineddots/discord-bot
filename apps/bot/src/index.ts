@@ -5,11 +5,20 @@ import { loadBotConfig } from './config.js';
 import { prisma } from './db.js';
 import { startNotifyServer } from './notifyServer.js';
 import { pendingLinks } from './pendingLinks.js';
+import { registerCommands } from './registerCommands.js';
 
 const logger = createLogger('bot');
 
 async function main(): Promise<void> {
   const config = loadBotConfig();
+
+  // Register the slash commands automatically on every start.
+  const registration = await registerCommands(config);
+  logger.info('Registered Discord slash commands', {
+    count: registration.count,
+    scope: registration.scope,
+    commands: [...commandMap.keys()],
+  });
 
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
