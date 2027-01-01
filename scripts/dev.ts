@@ -147,7 +147,7 @@ async function main(): Promise<void> {
   }
 
   // 3. API.
-  const apiPort = Number(process.env.PORT ?? 3000);
+  const apiPort = Number(process.env.PORT || process.env.SERVER_PORT || 3000);
   log(`Starting API on port ${apiPort} ...`);
   startManaged('API', [path.join(root, 'apps', 'api', 'dist', 'server.js')]);
   await waitForPort('127.0.0.1', apiPort, 20_000, managed[managed.length - 1]?.child, 'API');
