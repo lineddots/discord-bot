@@ -3,6 +3,7 @@ import {
   ChannelType,
   MessageFlags,
   ModalBuilder,
+  PermissionFlagsBits,
   TextInputBuilder,
   TextInputStyle,
   type ButtonInteraction,
@@ -29,6 +30,7 @@ import {
   buildPlayerReportEmbed,
   buildTicketComponents,
   getSupportChannel,
+  getSupportStaffRoleId,
   isSupportStaff,
   notifyReporterByDm,
   requireSupportStaff,
@@ -82,34 +84,76 @@ function ticketName(report: StoredReport): string {
 }
 
 /**
- * Post the ticket message in a new public thread when the channel supports
- * threads. If thread creation fails, post in the support channel instead.
+ * Create a new private text channel for the ticket in the same category as
+ * the support channel. If channel creation fails, post in the support channel.
  */
-async function postTicket(channel: SupportChannel, report: StoredReport, embed: EmbedBuilder): Promise<string | null> {
+async function postTicket(
+  channel: SupportChannel,
+  report: StoredReport,
+  embed: EmbedBuilder,
+  botUserId?: string,
+): Promise<string | null> {
   let target: { send: SupportChannel['send'] } = channel;
-  let threadId: string | null = null;
+  let ticketChannelId: string | null = null;
 
-  if (channel.threads?.create) {
+  const guild = channel.guild;
+  if (guild?.channels?.create) {
     try {
-      const thread = await channel.threads.create({
+      const everyoneId = guild.roles?.everyone?.id ?? guild.id ?? '';
+      const overwrites: { id: string; allow?: bigint[]; deny?: bigint[] }[] = [];
+
+      // Private ticket channel: only the reporter, the bot and ticket staff can see it.
+      if (everyoneId) overwrites.push({ id: everyoneId, deny: [PermissionFlagsBits.ViewChannel] });
+      overwrites.push({
+        id: report.discordUserId,
+        allow: [
+          PermissionFlagsBits.ViewChannel,
+          PermissionFlagsBits.SendMessages,
+          PermissionFlagsBits.ReadMessageHistory,
+          PermissionFlagsBits.EmbedLinks,
+          PermissionFlagsBits.AttachFiles,
+        ],
+      });
+      if (botUserId) {
+        overwrites.push({
+          id: botUserId,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.EmbedLinks,
+            PermissionFlagsBits.ManageChannels,
+          ],
+        });
+      }
+      const staffRoleId = getSupportStaffRoleId();
+      if (staffRoleId) {
+        overwrites.push({
+          id: staffRoleId,
+          allow: [
+            PermissionFlagsBits.ViewChannel,
+            PermissionFlagsBits.SendMessages,
+            PermissionFlagsBits.ReadMessageHistory,
+            PermissionFlagsBits.EmbedLinks,
+            PermissionFlagsBits.AttachFiles,
+            PermissionFlagsBits.ManageMessages,
+          ],
+        });
+      }
+
+      const created = await guild.channels.create({
         name: ticketName(report),
-        type: ChannelType.PublicThread,
-        autoArchiveDuration: 1440,
+        type: ChannelType.GuildText,
+        parent: channel.parentId ?? undefined,
+        permissionOverwrites: overwrites,
         reason: `Support ticket ${report.id}`,
       });
-      threadId = thread.id;
-      if (thread.members) {
-        try {
-          await thread.members.add(report.discordUserId);
-        } catch (error) {
-          log.warn('Could not add the reporter to the ticket thread', errorToLog(error));
-        }
-      }
-      target = thread;
+      ticketChannelId = created.id;
+      target = created;
     } catch (error) {
-      log.warn('Could not create support thread; posting in the support channel', errorToLog(error));
+      log.warn('Could not create support ticket channel; posting in the support channel', errorToLog(error));
       target = channel;
-      threadId = null;
+      ticketChannelId = null;
     }
   }
 
@@ -118,7 +162,7 @@ async function postTicket(channel: SupportChannel, report: StoredReport, embed: 
     components: buildTicketComponents(report),
     allowedMentions: { parse: [] },
   });
-  return threadId;
+  return ticketChannelId;
 }
 
 function openTicketModal(interaction: ButtonInteraction, kind: TicketKind): Promise<void> {
@@ -182,15 +226,15 @@ async function closeTicket(interaction: ButtonInteraction, reportId: string): Pr
     throw new LinkError('FORBIDDEN', { message: 'Only support staff or the ticket owner can close this ticket.' });
   }
 
-  await interaction.reply(ephemeralMessage('Ticket closed.'));
-
   const channel = interaction.channel as unknown as {
     isThread?: () => boolean;
+    delete?: (reason?: string) => Promise<unknown>;
     setLocked?: (locked: boolean) => Promise<unknown>;
     setArchived?: (archived: boolean) => Promise<unknown>;
   } | null;
 
   if (channel?.isThread?.()) {
+    await interaction.reply(ephemeralMessage('Ticket closed.'));
     try {
       await channel.setLocked?.(true);
     } catch (error) {
@@ -201,6 +245,18 @@ async function closeTicket(interaction: ButtonInteraction, reportId: string): Pr
     } catch (error) {
       log.warn('Could not archive the ticket thread', errorToLog(error));
     }
+    return;
+  }
+
+  await interaction.reply(ephemeralMessage('Ticket closed. This channel is deleted in 5 seconds.'));
+  if (channel?.delete) {
+    const ticketChannel = channel;
+    const timer = setTimeout(() => {
+      void ticketChannel.delete?.(`Ticket closed by ${interaction.user.username}`)?.catch((error: unknown) => {
+        log.warn('Could not delete the ticket channel', errorToLog(error));
+      });
+    }, 5000);
+    timer.unref?.();
   }
 }
 
@@ -213,9 +269,19 @@ async function handleAppealDecision(interaction: ButtonInteraction, decision: 'A
     resolvedByDiscordUserId: interaction.user.id,
   });
 
+  // Ticket messages have a Close ticket button. Keep it after the decision.
+  const message = (interaction as unknown as {
+    message?: { components?: { components?: { customId?: string; custom_id?: string }[] }[] };
+  }).message;
+  const hasCloseButton = (message?.components ?? []).some((row) =>
+    (row.components ?? []).some((component) =>
+      (component.customId ?? component.custom_id ?? '').startsWith('support:ticket:close:'),
+    ),
+  );
+
   await interaction.update({
     embeds: [buildAppealEmbed(report)],
-    components: buildAppealComponents(report),
+    components: hasCloseButton ? buildTicketComponents(report) : buildAppealComponents(report),
   });
 
   const approved = decision === 'APPROVE';
@@ -320,8 +386,9 @@ export async function handleSupportModal(interaction: ModalSubmitInteraction): P
       });
     }
 
-    const threadId = await postTicket(channel, report, embed);
-    const where = threadId ? ` in <#${threadId}>` : ' in the support channel';
+    const botUserId = (interaction.client as unknown as { user?: { id?: string } }).user?.id;
+    const ticketChannelId = await postTicket(channel, report, embed, botUserId);
+    const where = ticketChannelId ? ` in <#${ticketChannelId}>` : ' in the support channel';
     await interaction.editReply({
       content: `Ticket created${where}. Staff will reply in the ticket.`,
       allowedMentions: { parse: [] },

@@ -428,27 +428,47 @@ async function main(): Promise<void> {
   delete process.env.SUPPORT_STAFF_ROLE_ID;
   const supportMessages: { channelId: string; payload: { embeds?: unknown[]; components?: unknown[] } }[] = [];
   const threadMessages: { threadId: string; name: string; payload: { embeds?: unknown[]; components?: unknown[] } }[] = [];
+  const ticketChannels: {
+    id: string;
+    name: string;
+    parent?: string;
+    permissionOverwrites?: { id: string; allow?: bigint[]; deny?: bigint[] }[];
+  }[] = [];
   let threadCounter = 0;
   const fakeSupportChannel = {
     id: supportChannelId,
+    parentId: '888888888888888888',
     isTextBased: () => true,
     isDMBased: () => false,
     send: async (payload: { embeds?: unknown[]; components?: unknown[] }) => {
       supportMessages.push({ channelId: supportChannelId, payload });
       return { id: 'support-message' };
     },
-    threads: {
-      create: async (options: { name: string }) => {
-        threadCounter += 1;
-        const threadId = `90000000000000000${threadCounter}`;
-        return {
-          id: threadId,
-          send: async (payload: { embeds?: unknown[]; components?: unknown[] }) => {
-            threadMessages.push({ threadId, name: options.name, payload });
-            return { id: 'thread-message' };
-          },
-          members: { add: async () => ({}) },
-        };
+    guild: {
+      id: '777777777777777777',
+      roles: { everyone: { id: '777777777777777777' } },
+      channels: {
+        create: async (options: {
+          name: string;
+          parent?: string;
+          permissionOverwrites?: { id: string; allow?: bigint[]; deny?: bigint[] }[];
+        }) => {
+          threadCounter += 1;
+          const ticketChannelId = `90000000000000000${threadCounter}`;
+          ticketChannels.push({
+            id: ticketChannelId,
+            name: options.name,
+            parent: options.parent,
+            permissionOverwrites: options.permissionOverwrites,
+          });
+          return {
+            id: ticketChannelId,
+            send: async (payload: { embeds?: unknown[]; components?: unknown[] }) => {
+              threadMessages.push({ threadId: ticketChannelId, name: options.name, payload });
+              return { id: 'ticket-message' };
+            },
+          };
+        },
       },
     },
   };
@@ -1377,7 +1397,7 @@ async function main(): Promise<void> {
       assert.equal(payload.components?.length, 1, 'the panel has one row of buttons');
     });
 
-    await step('Support: modal forms create tickets in a thread; player reports still check visits', async () => {
+    await step('Support: modal forms create private ticket channels; player reports still check visits', async () => {
       const threadsBefore = threadMessages.length;
       const bugModal = new FakeModalInteraction(
         'support:modal:bug',
@@ -1392,6 +1412,13 @@ async function main(): Promise<void> {
       assert.match(payloadText({ embeds: bugTicket.payload.embeds }), /Bug report/);
       assert.equal(bugTicket.payload.components?.length, 1, 'the ticket has a Close ticket button');
 
+      const createdChannel = ticketChannels.at(-1)!;
+      assert.equal(createdChannel.parent, '888888888888888888', 'the ticket is in the support channel category');
+      const reporterOverwrite = createdChannel.permissionOverwrites?.find((entry) => entry.id === U.reporter);
+      assert.ok(reporterOverwrite?.allow?.length, 'the reporter can view and write in the ticket channel');
+      const everyoneOverwrite = createdChannel.permissionOverwrites?.find((entry) => entry.id === '777777777777777777');
+      assert.ok(everyoneOverwrite?.deny?.length, '@everyone cannot view the ticket channel');
+
       const ghostModal = new FakeModalInteraction(
         'support:modal:player',
         { id: U.reporter, username: 'reporter' },
@@ -1399,7 +1426,7 @@ async function main(): Promise<void> {
       );
       await handleSupportModal(ghostModal as unknown as ModalSubmitInteraction);
       assert.match(payloadText(ghostModal.edits.at(-1) ?? ghostModal.replies.at(-1)), /has not played the game/i);
-      assert.equal(threadMessages.length, threadsBefore + 1, 'a rejected modal must not create a thread');
+      assert.equal(threadMessages.length, threadsBefore + 1, 'a rejected modal must not create a channel');
 
       const playerModal = new FakeModalInteraction(
         'support:modal:player',

@@ -25,25 +25,30 @@ export function getSupportStaffRoleId(env: NodeJS.ProcessEnv = process.env): str
   return value && SNOWFLAKE.test(value) ? value : null;
 }
 
-export interface SupportThread {
+export interface SupportTicketChannel {
   id: string;
   send(options: MessageCreateOptions): Promise<unknown>;
-  members?: { add(userId: string): Promise<unknown> };
 }
 
-/** The part of a text channel that report commands and ticket threads need. */
+/** The part of a text channel that report commands and ticket channels need. */
 export interface SupportChannel {
   id?: string;
+  parentId?: string | null;
   isTextBased(): boolean;
   isDMBased?(): boolean;
   send(options: MessageCreateOptions): Promise<unknown>;
-  threads?: {
-    create(options: {
-      name: string;
-      type?: ChannelType;
-      autoArchiveDuration?: number;
-      reason?: string;
-    }): Promise<SupportThread>;
+  guild?: {
+    id?: string;
+    roles?: { everyone?: { id?: string } };
+    channels?: {
+      create(options: {
+        name: string;
+        type?: ChannelType;
+        parent?: string;
+        reason?: string;
+        permissionOverwrites?: { id: string; allow?: bigint[]; deny?: bigint[] }[];
+      }): Promise<SupportTicketChannel>;
+    };
   };
 }
 

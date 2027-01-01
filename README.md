@@ -95,12 +95,12 @@ Set `SUPPORT_CHANNEL_ID` in `.env` to the text channel where reports and appeals
 Run `/support-panel` once as support staff. The bot posts a **Support** message in the support channel with three buttons: **Report a bug**, **Report a player** and **Ban appeal**.
 
 - Clicking a button opens a form (Discord modal) for that request. The user fills in the fields and submits.
-- The bot creates a ticket thread in the support channel (for example `bug-username` or `player-report-name`), adds the reporter to it, and posts the report in the thread. Staff reply in that thread.
-- Every ticket message has a **Close ticket** button. Support staff or the ticket owner can close it; the thread is locked and archived.
+- The bot creates a new private text channel for the ticket in the same category as the support channel (for example `bug-username` or `player-report-name`). Only the reporter, the bot and members with `SUPPORT_STAFF_ROLE_ID` can see it. Staff reply in that channel.
+- Every ticket message has a **Close ticket** button. Support staff or the ticket owner can close it; the ticket channel is deleted 5 seconds later.
 - Ban appeal tickets also have **Approve appeal** and **Deny appeal** buttons for staff.
-- If the channel does not allow threads, the ticket is posted in the support channel directly.
+- If the bot cannot create a channel (for example it lacks **Manage Channels**), the ticket is posted in the support channel directly.
 
-The bot needs these permissions in the support channel: **View Channel**, **Send Messages**, **Embed Links**, **Read Message History**, **Create Public Threads** and **Manage Threads**. The slash commands `/report` and `/appeal` still work and post directly in the support channel.
+The bot needs these permissions in the support channel: **View Channel**, **Send Messages**, **Embed Links**, **Read Message History** and **Manage Channels**. Set `SUPPORT_STAFF_ROLE_ID` so your staff role can see and reply in the new ticket channels; server administrators can always see them. The slash commands `/report` and `/appeal` still work and post directly in the support channel.
 
 ### Bug reports
 
@@ -222,7 +222,7 @@ Fill in `.env`:
 | `DISCORD_CLIENT_ID` | yes | Application ID from the Discord Developer Portal. |
 | `DISCORD_GUILD_ID` | no | If set, slash commands are registered in this server only (instant). If empty, they are registered globally (can take up to one hour). |
 | `SUPPORT_CHANNEL_ID` | no* | Text channel ID for `/report` and `/appeal` posts. *Required to use the support commands. |
-| `SUPPORT_STAFF_ROLE_ID` | no | Role ID that can use `/ban`, `/unban` and appeal buttons. Discord moderators (Manage Messages or Manage Server) can also use them. |
+| `SUPPORT_STAFF_ROLE_ID` | no | Role ID that can use `/ban`, `/unban` and appeal buttons, and can see ticket channels. Without it, ticket channels are only visible to the reporter, the bot and administrators. Discord moderators (Manage Messages or Manage Server) can still use the commands, but cannot see ticket channels unless they have this role. |
 | `DATA_FILE` | no (`data/db.json`) | Path of the JSON data file. |
 | `LOG_LEVEL` | no (`info`) | `debug`, `info`, `warn` or `error`. Logs are JSON lines. |
 
@@ -242,7 +242,7 @@ The data file is created automatically on the first link or code request.
    https://discord.com/api/oauth2/authorize?client_id=YOUR_CLIENT_ID&permissions=18432&scope=bot%20applications.commands
    ```
 
-   This is Discord's normal bot invite. It is not Roblox OAuth and there is no user login. For the support ticket panel, also grant **Create Public Threads**, **Manage Threads** and **Read Message History** in the Developer Portal URL generator.
+   This is Discord's normal bot invite. It is not Roblox OAuth and there is no user login. For the support ticket panel, also grant **Manage Channels** and **Read Message History** in the Developer Portal URL generator.
 
 5. Slash commands. The bot registers the slash commands automatically every time it starts (`npm run dev`, `npm run bot:dev` or `npm run bot:start`). To register them without starting the bot, run:
 
@@ -359,7 +359,7 @@ The 47 checks cover:
 - Input validation and 404/health responses.
 - Rate limits for `/link`, `/verify`, API code requests and API link attempts.
 - Concurrency: the same code used twice at once, two Discord users linking the same Roblox account at once, one Discord user verifying two Roblox codes at once. Each race links exactly once and the losing request changes nothing.
-- Support: signed player visit recording, bug reports, player reports that reject a player who has not played, player reports that accept a player who has played, ban checks, staff-only bans and unbans, appeal rules (linked account, active ban, one open appeal), staff approval and denial, the decision DM, the `/support-panel` post, and ticket forms that create threads.
+- Support: signed player visit recording, bug reports, player reports that reject a player who has not played, player reports that accept a player who has played, ban checks, staff-only bans and unbans, appeal rules (linked account, active ban, one open appeal), staff approval and denial, the decision DM, the `/support-panel` post, and ticket forms that create private channels.
 - Notification edge cases: closed DMs and the internal endpoint's secret and input checks.
 - Roblox Lua: `Hmac.lua` against SHA-256/HMAC-SHA256 test vectors and a Lua-produced signature accepted by the real API.
 
