@@ -10,8 +10,36 @@
  * For production, use a normal PostgreSQL server and set DATABASE_URL.
  */
 import { existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
-import EmbeddedPostgres from 'embedded-postgres';
+
+// Some containers and hosting panels run Node as a user ID that has no entry
+// in /etc/passwd. os.userInfo() then throws ENOENT, and embedded-postgres calls
+// it when it loads. Use a safe fallback so the helper can still start.
+const realUserInfo = os.userInfo;
+try {
+  realUserInfo();
+} catch {
+  os.userInfo = ((options?: os.UserInfoOptions) => {
+    try {
+      return realUserInfo(options as os.UserInfoOptions);
+    } catch {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : -1;
+      const gid = typeof process.getgid === 'function' ? process.getgid() : -1;
+      return {
+        uid,
+        gid,
+        username: process.env.USER || process.env.LOGNAME || 'node',
+        homedir: process.env.HOME || '/tmp',
+        shell: process.env.SHELL || null,
+      };
+    }
+  }) as typeof os.userInfo;
+  syncBuiltinESMExports();
+}
+
+const { default: EmbeddedPostgres } = await import('embedded-postgres');
 
 const DATA_DIR = path.resolve(process.cwd(), '.pgdata');
 const PORT = Number(process.env.LOCAL_PG_PORT ?? 5433);
@@ -77,5 +105,9 @@ async function main(): Promise<void> {
 
 main().catch((error: unknown) => {
   console.error('[local-postgres] Failed to start:', error instanceof Error ? error.message : error);
+  console.error(
+    '[local-postgres] The built-in database cannot always run on hosting panels or containers. ' +
+      'If this keeps failing, create a PostgreSQL database with a hosting provider, set DATABASE_URL to its address, and start again.',
+  );
   process.exit(1);
 });
