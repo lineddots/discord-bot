@@ -30,10 +30,62 @@ export interface StoredCode {
   createdAt: string;
 }
 
+export type ReportType = 'BUG' | 'PLAYER' | 'APPEAL';
+export type ReportStatus = 'OPEN' | 'APPROVED' | 'DENIED';
+
+export interface StoredReport {
+  id: string;
+  type: ReportType;
+  status: ReportStatus;
+  discordUserId: string;
+  discordUsername: string | null;
+  details: string;
+  /** ISO 8601 timestamp. */
+  createdAt: string;
+  /** Roblox target for PLAYER reports, or the linked player for APPEAL reports. */
+  robloxUserId: string | null;
+  robloxUsername: string | null;
+  /** Ban being appealed, for APPEAL reports. */
+  banId: string | null;
+  banReason: string | null;
+  /** ISO 8601 timestamp, or null while open. */
+  resolvedAt: string | null;
+  resolvedByDiscordUserId: string | null;
+}
+
+/** One Roblox player seen in the game. Used to verify player reports. */
+export interface StoredVisit {
+  robloxUserId: string;
+  robloxUsername: string;
+  /** ISO 8601 timestamp. */
+  firstSeenAt: string;
+  /** ISO 8601 timestamp. */
+  lastSeenAt: string;
+}
+
+export interface StoredBan {
+  id: string;
+  robloxUserId: string;
+  robloxUsername: string;
+  reason: string;
+  bannedByDiscordUserId: string | null;
+  bannedByUsername: string;
+  /** ISO 8601 timestamp. */
+  bannedAt: string;
+  active: boolean;
+  /** ISO 8601 timestamp, or null while active. */
+  liftedAt: string | null;
+  liftedByDiscordUserId: string | null;
+  liftReason: string | null;
+}
+
 export interface LinkData {
   version: 1;
   links: StoredLink[];
   codes: StoredCode[];
+  reports: StoredReport[];
+  visits: StoredVisit[];
+  bans: StoredBan[];
 }
 
 const LOCK_TIMEOUT_MS = 10_000;
@@ -46,7 +98,7 @@ export function resolveDataFile(): string {
 }
 
 function emptyData(): LinkData {
-  return { version: 1, links: [], codes: [] };
+  return { version: 1, links: [], codes: [], reports: [], visits: [], bans: [] };
 }
 
 function sleep(ms: number): Promise<void> {
@@ -73,7 +125,15 @@ async function readData(filePath: string): Promise<LinkData> {
   if (!data || typeof data !== 'object' || !Array.isArray(data.links) || !Array.isArray(data.codes)) {
     throw new Error(`The data file ${filePath} has an unexpected format. Fix or restore it, then start again.`);
   }
-  return { version: 1, links: data.links, codes: data.codes };
+  // Older data files have no support arrays. Treat missing arrays as empty.
+  return {
+    version: 1,
+    links: data.links,
+    codes: data.codes,
+    reports: Array.isArray(data.reports) ? data.reports : [],
+    visits: Array.isArray(data.visits) ? data.visits : [],
+    bans: Array.isArray(data.bans) ? data.bans : [],
+  };
 }
 
 async function writeData(filePath: string, data: LinkData): Promise<void> {
@@ -158,11 +218,14 @@ export class JsonLinkStore {
     }
   }
 
-  /** Remove every link and code. Used by the automated tests. */
+  /** Remove every stored record. Used by the automated tests. */
   async clear(): Promise<void> {
     await this.transact((data) => {
       data.links = [];
       data.codes = [];
+      data.reports = [];
+      data.visits = [];
+      data.bans = [];
     });
   }
 }

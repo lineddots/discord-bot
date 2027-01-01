@@ -6,7 +6,14 @@ export type LinkErrorCode =
   | 'ROBLOX_ALREADY_LINKED'
   | 'NOT_LINKED'
   | 'RATE_LIMITED'
-  | 'INVALID_INPUT';
+  | 'INVALID_INPUT'
+  | 'PLAYER_NOT_PLAYED'
+  | 'NOT_BANNED'
+  | 'ALREADY_BANNED'
+  | 'APPEAL_ALREADY_OPEN'
+  | 'APPEAL_ALREADY_HANDLED'
+  | 'SUPPORT_NOT_CONFIGURED'
+  | 'FORBIDDEN';
 
 const DEFAULT_MESSAGES: Record<LinkErrorCode, string> = {
   INVALID_CODE: 'That code is invalid. Check the code and try again.',
@@ -19,6 +26,13 @@ const DEFAULT_MESSAGES: Record<LinkErrorCode, string> = {
   NOT_LINKED: 'This Discord account is not linked to a Roblox account.',
   RATE_LIMITED: 'Too many requests. Wait a moment and try again.',
   INVALID_INPUT: 'The request is not valid.',
+  PLAYER_NOT_PLAYED: 'That player has not played the game. Check the username or User ID.',
+  NOT_BANNED: 'This Roblox account has no active ban.',
+  ALREADY_BANNED: 'This Roblox account is already banned.',
+  APPEAL_ALREADY_OPEN: 'You already have an open ban appeal. Wait for staff to review it.',
+  APPEAL_ALREADY_HANDLED: 'This appeal was already handled.',
+  SUPPORT_NOT_CONFIGURED: 'Support reports are not set up yet. Ask an admin to set SUPPORT_CHANNEL_ID.',
+  FORBIDDEN: 'You do not have permission to do that.',
 };
 
 const HTTP_STATUS: Record<LinkErrorCode, number> = {
@@ -30,6 +44,13 @@ const HTTP_STATUS: Record<LinkErrorCode, number> = {
   NOT_LINKED: 404,
   RATE_LIMITED: 429,
   INVALID_INPUT: 400,
+  PLAYER_NOT_PLAYED: 404,
+  NOT_BANNED: 404,
+  ALREADY_BANNED: 409,
+  APPEAL_ALREADY_OPEN: 409,
+  APPEAL_ALREADY_HANDLED: 409,
+  SUPPORT_NOT_CONFIGURED: 503,
+  FORBIDDEN: 403,
 };
 
 export interface LinkErrorOptions {

@@ -6,3 +6,4 @@ export * from './robloxAuth.js';
 export * from './logger.js';
 export * from './store.js';
 export * from './linkingService.js';
+export * from './supportService.js';

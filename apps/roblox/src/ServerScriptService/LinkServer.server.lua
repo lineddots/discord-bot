@@ -98,6 +98,7 @@ end
 
 local requestCodeRemote = getOrCreateRemote("RequestCode")
 local submitCodeRemote = getOrCreateRemote("SubmitCode")
+local getBanStatusRemote = getOrCreateRemote("GetBanStatus")
 
 -- ============================================================================
 -- Per-player server-side state (cooldowns and request counts)
@@ -105,6 +106,7 @@ local submitCodeRemote = getOrCreateRemote("SubmitCode")
 
 -- playerState[player] = { lastActionAt = number, codeRequestTimes = { number } }
 local playerState = {}
+local banStatus = {}
 
 local function getState(player)
 	local state = playerState[player]
@@ -117,6 +119,7 @@ end
 
 Players.PlayerRemoving:Connect(function(player)
 	playerState[player] = nil
+	banStatus[player] = nil
 end)
 
 -- ============================================================================
@@ -202,6 +205,78 @@ local function callApi(method, path, payload)
 	end
 
 	return errorResult("SERVER_ERROR", "Something went wrong. Try again later.")
+end
+
+-- ============================================================================
+-- Support: player visits and ban check
+-- ============================================================================
+
+-- Tell the API that this player joined. The API uses this to check that a
+-- reported player has really played the game.
+local function recordVisit(player)
+	local result = callApi("POST", "/api/roblox/visits", {
+		players = {
+			{
+				robloxUserId = tostring(player.UserId),
+				robloxUsername = getRobloxUsername(player),
+			},
+		},
+	})
+	if not result.ok then
+		warn("[AccountLink] Could not record player visit: " .. tostring(result.message))
+	end
+end
+
+-- Ask the API if this player is banned. The result is stored for GetBanStatus.
+local function checkBan(player)
+	local result = callApi("POST", "/api/roblox/bans/check", {
+		robloxUserId = tostring(player.UserId),
+	})
+	if not result.ok then
+		banStatus[player] = { banned = false }
+		return
+	end
+
+	local banInfo = type(result.ban) == "table" and result.ban or nil
+	banStatus[player] = {
+		banned = result.banned == true,
+		reason = banInfo and banInfo.reason or nil,
+		bannedAt = banInfo and banInfo.bannedAt or nil,
+	}
+end
+
+-- The client asks for the ban state. Wait briefly if the check is still running.
+getBanStatusRemote.OnServerInvoke = function(player)
+	local waited = 0
+	while banStatus[player] == nil and waited < 6 do
+		task.wait(0.1)
+		waited = waited + 0.1
+	end
+
+	local status = banStatus[player]
+	if not status then
+		return { ok = true, banned = false, reason = "", bannedAt = "" }
+	end
+	return {
+		ok = true,
+		banned = status.banned == true,
+		reason = status.reason or "",
+		bannedAt = status.bannedAt or "",
+	}
+end
+
+local function handlePlayer(player)
+	task.spawn(function()
+		recordVisit(player)
+	end)
+	task.spawn(function()
+		checkBan(player)
+	end)
+end
+
+Players.PlayerAdded:Connect(handlePlayer)
+for _, player in ipairs(Players:GetPlayers()) do
+	handlePlayer(player)
 end
 
 -- ============================================================================

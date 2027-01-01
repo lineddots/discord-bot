@@ -5,6 +5,7 @@ import { loadBotConfig } from './config.js';
 import { startNotifyServer } from './notifyServer.js';
 import { pendingLinks } from './pendingLinks.js';
 import { registerCommands } from './registerCommands.js';
+import { handleSupportButton } from './supportInteractions.js';
 
 const logger = createLogger('bot');
 
@@ -50,8 +51,15 @@ async function main(): Promise<void> {
   }
 
   client.on(Events.InteractionCreate, (interaction) => {
-    if (!interaction.isChatInputCommand()) return;
-    void handleCommand(interaction);
+    if (interaction.isChatInputCommand()) {
+      void handleCommand(interaction);
+      return;
+    }
+    if (interaction.isButton()) {
+      void handleSupportButton(interaction).catch((error: unknown) => {
+        logger.error('Unhandled support button error', errorToLog(error));
+      });
+    }
   });
 
   // Start the internal notification server first so the API can reach it

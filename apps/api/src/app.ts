@@ -7,7 +7,9 @@ import {
   createCodeForDiscordVerify,
   createLogger,
   errorToLog,
+  getActiveBanForRobloxUser,
   redeemCodeFromRoblox,
+  recordPlayerVisits,
   verifyRobloxRequest,
   type JsonLinkStore,
   type Logger,
@@ -58,6 +60,14 @@ const linkSchema = z.object({
   code: z.string().min(1).max(64),
   robloxUserId: robloxUserIdSchema,
   robloxUsername: robloxUsernameSchema,
+});
+
+const visitsSchema = z.object({
+  players: z.array(createCodeSchema).min(1).max(100),
+});
+
+const banCheckSchema = z.object({
+  robloxUserId: robloxUserIdSchema,
 });
 
 function serializeLink(link: PublicLink): Record<string, unknown> {
@@ -197,6 +207,56 @@ export function createApp(options: CreateAppOptions): express.Express {
       code: created.code,
       expiresAt: created.expiresAt.toISOString(),
       expiresInSeconds: created.expiresInSeconds,
+    });
+  });
+
+  // A Roblox game server reports which players joined. Used to check that a
+  // reported player has really played the game.
+  app.post('/api/roblox/visits', async (req, res) => {
+    const auth = authenticateRobloxRequest(req, config, nonceStore);
+    if (!auth.ok) {
+      logger.warn('Rejected Roblox request', { route: 'visits', reason: auth.reason, ip: req.ip });
+      sendError(res, 401, 'UNAUTHORIZED', 'Request authentication failed.');
+      return;
+    }
+
+    const parsed = visitsSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      sendError(res, 400, 'INVALID_INPUT', 'players must be a non-empty list of Roblox players.');
+      return;
+    }
+
+    const recorded = await recordPlayerVisits(store, parsed.data.players);
+    logger.info('Recorded Roblox player visits', { count: recorded });
+    res.status(200).json({ ok: true, recorded });
+  });
+
+  // A Roblox game server checks if a player is banned. The game shows the ban
+  // appeal option when this returns banned = true.
+  app.post('/api/roblox/bans/check', async (req, res) => {
+    const auth = authenticateRobloxRequest(req, config, nonceStore);
+    if (!auth.ok) {
+      logger.warn('Rejected Roblox request', { route: 'bans/check', reason: auth.reason, ip: req.ip });
+      sendError(res, 401, 'UNAUTHORIZED', 'Request authentication failed.');
+      return;
+    }
+
+    const parsed = banCheckSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      sendError(res, 400, 'INVALID_INPUT', 'robloxUserId is required.');
+      return;
+    }
+
+    const ban = await getActiveBanForRobloxUser(store, parsed.data.robloxUserId);
+    if (!ban) {
+      res.status(200).json({ ok: true, banned: false, ban: null });
+      return;
+    }
+
+    res.status(200).json({
+      ok: true,
+      banned: true,
+      ban: { id: ban.id, reason: ban.reason, bannedAt: ban.bannedAt },
     });
   });
 

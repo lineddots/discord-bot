@@ -2,12 +2,17 @@
 	LinkGui.client.lua
 
 	Builds the in-game "Account Link" panel. This LocalScript only talks to the
-	server through two RemoteFunctions (RequestCode and SubmitCode). It contains
-	no secrets and never sends a UserId: the server uses the Player object.
+	server through three RemoteFunctions (RequestCode, SubmitCode and
+	GetBanStatus). It contains no secrets and never sends a UserId: the server
+	uses the Player object.
 
 	The panel has two ways to link:
 	  1. "I have a code from Discord": run /link in Discord, then enter the code here.
 	  2. "Get code": create a code here, then run /verify CODE in Discord.
+
+	If the game server says this account is banned, the panel opens on its own
+	and shows a Ban appeal section. The client only asks the server through the
+	GetBanStatus RemoteFunction; it has no secret and no ban list.
 ]]
 
 local Players = game:GetService("Players")
@@ -19,6 +24,9 @@ local playerGui = player:WaitForChild("PlayerGui")
 local remotes = ReplicatedStorage:WaitForChild("LinkRemotes")
 local requestCodeRemote = remotes:WaitForChild("RequestCode")
 local submitCodeRemote = remotes:WaitForChild("SubmitCode")
+local getBanStatusRemote = remotes:WaitForChild("GetBanStatus", 10)
+local banBox
+local banText
 
 local COLORS = {
 	panel = Color3.fromRGB(30, 32, 40),
@@ -230,17 +238,73 @@ local function addHint(text, layoutOrder)
 	return hint
 end
 
-addDivider(3)
+-- ----------------------------------------------------------------------------
+-- Ban appeal option: only shown when the game server finds an active ban
+-- ----------------------------------------------------------------------------
+
+banBox = Instance.new("Frame")
+banBox.Name = "BanBox"
+banBox.LayoutOrder = 3
+banBox.Size = UDim2.new(1, 0, 0, 0)
+banBox.AutomaticSize = Enum.AutomaticSize.Y
+banBox.BackgroundColor3 = Color3.fromRGB(68, 32, 36)
+banBox.BorderSizePixel = 0
+banBox.Visible = false
+banBox.Parent = panel
+addCorner(banBox, 8)
+
+local banPadding = Instance.new("UIPadding")
+banPadding.PaddingTop = UDim.new(0, 10)
+banPadding.PaddingBottom = UDim.new(0, 10)
+banPadding.PaddingLeft = UDim.new(0, 12)
+banPadding.PaddingRight = UDim.new(0, 12)
+banPadding.Parent = banBox
+
+local banLayout = Instance.new("UIListLayout")
+banLayout.FillDirection = Enum.FillDirection.Vertical
+banLayout.SortOrder = Enum.SortOrder.LayoutOrder
+banLayout.Padding = UDim.new(0, 6)
+banLayout.Parent = banBox
+
+local banTitle = Instance.new("TextLabel")
+banTitle.Name = "BanTitle"
+banTitle.LayoutOrder = 1
+banTitle.Size = UDim2.new(1, 0, 0, 0)
+banTitle.AutomaticSize = Enum.AutomaticSize.Y
+banTitle.BackgroundTransparency = 1
+banTitle.Text = "Ban appeal"
+banTitle.Font = Enum.Font.GothamBold
+banTitle.TextSize = 15
+banTitle.TextColor3 = COLORS.error
+banTitle.TextWrapped = true
+banTitle.TextXAlignment = Enum.TextXAlignment.Left
+banTitle.Parent = banBox
+
+banText = Instance.new("TextLabel")
+banText.Name = "BanText"
+banText.LayoutOrder = 2
+banText.Size = UDim2.new(1, 0, 0, 0)
+banText.AutomaticSize = Enum.AutomaticSize.Y
+banText.BackgroundTransparency = 1
+banText.Text = ""
+banText.Font = Enum.Font.Gotham
+banText.TextSize = 13
+banText.TextColor3 = COLORS.text
+banText.TextWrapped = true
+banText.TextXAlignment = Enum.TextXAlignment.Left
+banText.Parent = banBox
+
+addDivider(4)
 
 -- ----------------------------------------------------------------------------
 -- Section 1: enter a code created by /link in Discord
 -- ----------------------------------------------------------------------------
 
-addSectionLabel("I have a code from Discord", 4)
+addSectionLabel("I have a code from Discord", 5)
 
 local inputRow = Instance.new("Frame")
 inputRow.Name = "InputRow"
-inputRow.LayoutOrder = 5
+inputRow.LayoutOrder = 6
 inputRow.Size = UDim2.new(1, 0, 0, 40)
 inputRow.BackgroundTransparency = 1
 inputRow.Parent = panel
@@ -270,26 +334,26 @@ linkButton.Size = UDim2.new(0, 92, 1, 0)
 styleButton(linkButton, "Link", COLORS.accent)
 linkButton.Parent = inputRow
 
-addHint("Run /link in Discord, then type the 8-character code here.", 6)
+addHint("Run /link in Discord, then type the 8-character code here.", 7)
 
-addDivider(7)
+addDivider(8)
 
 -- ----------------------------------------------------------------------------
 -- Section 2: get a code in the game and use /verify in Discord
 -- ----------------------------------------------------------------------------
 
-addSectionLabel("Get a code for Discord", 8)
+addSectionLabel("Get a code for Discord", 9)
 
 local getCodeButton = Instance.new("TextButton")
 getCodeButton.Name = "GetCodeButton"
-getCodeButton.LayoutOrder = 9
+getCodeButton.LayoutOrder = 10
 getCodeButton.Size = UDim2.new(1, 0, 0, 40)
 styleButton(getCodeButton, "Get code", COLORS.panelLight)
 getCodeButton.Parent = panel
 
 local codeBox = Instance.new("TextBox")
 codeBox.Name = "CodeBox"
-codeBox.LayoutOrder = 10
+codeBox.LayoutOrder = 11
 codeBox.Size = UDim2.new(1, 0, 0, 48)
 codeBox.BackgroundColor3 = COLORS.panelLight
 codeBox.BorderSizePixel = 0
@@ -304,12 +368,12 @@ codeBox.Visible = false
 addCorner(codeBox, 8)
 codeBox.Parent = panel
 
-local codeHint = addHint("", 11)
+local codeHint = addHint("", 12)
 codeHint.Visible = false
 
 local statusLabel = Instance.new("TextLabel")
 statusLabel.Name = "Status"
-statusLabel.LayoutOrder = 12
+statusLabel.LayoutOrder = 13
 statusLabel.Size = UDim2.new(1, 0, 0, 0)
 statusLabel.AutomaticSize = Enum.AutomaticSize.Y
 statusLabel.BackgroundTransparency = 1
@@ -467,3 +531,30 @@ codeInput.FocusLost:Connect(function(enterPressed)
 end)
 
 screenGui.Parent = playerGui
+
+-- Ask the game server if this account is banned. When it is, show the Ban
+-- appeal option and open the panel so the player sees it.
+local function refreshBanStatus()
+	if not getBanStatusRemote then
+		return
+	end
+	local ok, result = pcall(function()
+		return getBanStatusRemote:InvokeServer()
+	end)
+	if not ok or type(result) ~= "table" or result.banned ~= true then
+		return
+	end
+
+	local reason = tostring(result.reason or "")
+	if reason == "" then
+		reason = "No reason given."
+	end
+	banText.Text = "Your Roblox account is banned.\nReason: "
+		.. reason
+		.. "\nTo appeal, link your Discord account, open Discord, and run /appeal. You must link your account first."
+	banBox.Visible = true
+	setPanelVisible(true)
+	setStatus("Your account is banned. You can appeal in Discord with /appeal after you link your account.", ERROR)
+end
+
+task.spawn(refreshBanStatus)

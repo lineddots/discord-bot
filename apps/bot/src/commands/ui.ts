@@ -5,6 +5,7 @@ export const COLORS = {
   brand: 0x5865f2,
   success: 0x57f287,
   error: 0xed4245,
+  warning: 0xfaa61a,
 } as const;
 
 export function ephemeralMessage(content: string): InteractionReplyOptions {

@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
-import { EmbedBuilder, MessageFlags, type ChatInputCommandInteraction, type MessageCreateOptions } from 'discord.js';
+import { EmbedBuilder, MessageFlags, type ButtonInteraction, type ChatInputCommandInteraction, type MessageCreateOptions } from 'discord.js';
 import {
   buildRobloxSignature,
   createLogger,
@@ -37,6 +37,9 @@ import { linkCodeLimiter, verifyAttemptLimiter } from '../apps/bot/src/limiters.
 import { pendingLinks } from '../apps/bot/src/pendingLinks.js';
 import { startNotifyServer, type NotifyServer } from '../apps/bot/src/notifyServer.js';
 import type { NotifyClient } from '../apps/bot/src/notifications.js';
+import { handleSupportButton } from '../apps/bot/src/supportInteractions.js';
+
+let fakeDiscordClient: unknown = null;
 
 // ---------------------------------------------------------------------------
 // Test identifiers
@@ -63,6 +66,8 @@ const U = {
   linkRate: d(31),
   verifyRate: d(32),
   direction: d(33),
+  reporter: d(50),
+  staff: d(51),
 };
 
 // ---------------------------------------------------------------------------
@@ -158,10 +163,15 @@ interface ReplyPayload {
 interface RunOptions {
   strings?: Record<string, string>;
   users?: Record<string, FakeUser>;
+  subcommand?: string;
+  permissions?: { has(flag: bigint): boolean } | null;
 }
 
 class FakeInteraction {
   readonly user: { id: string; username: string };
+  readonly client = fakeDiscordClient;
+  readonly memberPermissions: { has(flag: bigint): boolean } | null;
+  readonly member = { roles: [] as string[] };
   readonly replies: ReplyPayload[] = [];
   readonly edits: ReplyPayload[] = [];
   replied = false;
@@ -169,16 +179,20 @@ class FakeInteraction {
 
   private readonly strings: Record<string, string>;
   private readonly users: Record<string, FakeUser>;
+  private readonly subcommand: string | undefined;
 
   readonly options: {
     getString(name: string, required?: boolean): string | null;
     getUser(name: string, required?: boolean): FakeUser | null;
+    getSubcommand(required?: boolean): string;
   };
 
   constructor(user: { id: string; username: string }, options: RunOptions = {}) {
     this.user = user;
     this.strings = options.strings ?? {};
     this.users = options.users ?? {};
+    this.subcommand = options.subcommand;
+    this.memberPermissions = options.permissions ?? null;
     this.options = {
       getString: (name, required) => {
         const value = this.strings[name];
@@ -195,6 +209,13 @@ class FakeInteraction {
           return null;
         }
         return value;
+      },
+      getSubcommand: (required) => {
+        if (this.subcommand === undefined) {
+          if (required) throw new Error('Missing subcommand in the test');
+          return '';
+        }
+        return this.subcommand;
       },
     };
   }
@@ -214,6 +235,43 @@ class FakeInteraction {
 
   asInteraction(): ChatInputCommandInteraction {
     return this as unknown as ChatInputCommandInteraction;
+  }
+}
+
+interface ButtonUpdatePayload {
+  embeds?: unknown[];
+  components?: unknown[];
+}
+
+class FakeButtonInteraction {
+  readonly customId: string;
+  readonly user: { id: string; username: string };
+  readonly client = fakeDiscordClient;
+  readonly memberPermissions: { has(flag: bigint): boolean };
+  readonly member = { roles: [] as string[] };
+  readonly updates: ButtonUpdatePayload[] = [];
+  readonly replies: ReplyPayload[] = [];
+  replied = false;
+  deferred = false;
+
+  constructor(customId: string, user: { id: string; username: string }, staff: boolean) {
+    this.customId = customId;
+    this.user = user;
+    this.memberPermissions = { has: () => staff };
+  }
+
+  async update(payload: ButtonUpdatePayload): Promise<void> {
+    this.updates.push(payload);
+    this.replied = true;
+  }
+
+  async reply(payload: ReplyPayload): Promise<void> {
+    this.replies.push(payload);
+    this.replied = true;
+  }
+
+  async followUp(payload: ReplyPayload): Promise<void> {
+    this.replies.push(payload);
   }
 }
 
@@ -240,7 +298,7 @@ function embedData(embed: unknown): EmbedData {
   return value.data ?? value;
 }
 
-function payloadText(payload: { content?: string | null; embeds?: unknown[] } | undefined): string {
+function payloadText(payload: { content?: string | null; embeds?: readonly unknown[] } | undefined): string {
   if (!payload) return '';
   const parts: string[] = [];
   if (payload.content) parts.push(payload.content);
@@ -285,6 +343,9 @@ interface ApiBody {
   message?: string;
   replyEdited?: boolean;
   dmSent?: boolean;
+  recorded?: number;
+  banned?: boolean;
+  ban?: { id: string; reason: string; bannedAt: string } | null;
 }
 
 interface ApiResponse {
@@ -318,7 +379,21 @@ async function main(): Promise<void> {
   // Closed-DM simulation and captured DMs.
   const dms: { userId: string; payload: MessageCreateOptions }[] = [];
   const closedDmUsers = new Set<string>();
-  const fakeClient: NotifyClient = {
+
+  // Support channel messages posted by the report/ban commands.
+  const supportChannelId = '123456789012345678';
+  process.env.SUPPORT_CHANNEL_ID = supportChannelId;
+  delete process.env.SUPPORT_STAFF_ROLE_ID;
+  const supportMessages: { channelId: string; payload: { embeds?: unknown[]; components?: unknown[] } }[] = [];
+  const fakeSupportChannel = {
+    isTextBased: () => true,
+    isDMBased: () => false,
+    send: async (payload: { embeds?: unknown[]; components?: unknown[] }) => {
+      supportMessages.push({ channelId: supportChannelId, payload });
+      return { id: 'support-message' };
+    },
+  };
+  const fakeClient = {
     users: {
       fetch: async (userId: string) => ({
         send: async (options: MessageCreateOptions) => {
@@ -330,13 +405,18 @@ async function main(): Promise<void> {
         },
       }),
     },
+    channels: {
+      fetch: async (channelId: string) => (channelId === supportChannelId ? fakeSupportChannel : null),
+    },
   };
+  fakeDiscordClient = fakeClient;
+  const notifyClient = fakeClient as unknown as NotifyClient;
 
   const notify: NotifyServer = await startNotifyServer({
     host: '127.0.0.1',
     port: 0,
     secret: baseConfig.botInternalSecret,
-    client: fakeClient,
+    client: notifyClient,
     pending: pendingLinks,
     logger: quietLogger,
   });
@@ -396,9 +476,9 @@ async function main(): Promise<void> {
     // 1. Command definitions
     // =======================================================================
 
-    await step('slash commands: all six commands are registered with the right options', () => {
+    await step('slash commands: all ten commands are registered with the right options', () => {
       const names = commands.map((command) => command.data.name).sort();
-      assert.deepEqual(names, ['link', 'linkstatus', 'roblox', 'unlink', 'verify', 'whois']);
+      assert.deepEqual(names, ['appeal', 'ban', 'link', 'linkstatus', 'report', 'roblox', 'unban', 'unlink', 'verify', 'whois']);
 
       const verifyJson = commandMap.get('verify')!.data.toJSON() as { options?: { name: string; required?: boolean }[] };
       assert.equal(verifyJson.options?.[0]?.name, 'code');
@@ -1039,6 +1119,214 @@ async function main(): Promise<void> {
 
       const wrongPath = await fetch(`http://127.0.0.1:${notify.port}/other`, { method: 'POST', headers: { 'x-bot-secret': config.botInternalSecret } });
       assert.equal(wrongPath.status, 404);
+    });
+
+    // =======================================================================
+    // 10b. Support: visits, bug reports, player reports, bans and appeals
+    // =======================================================================
+
+    const findReport = async (reportId: string) =>
+      store.read((data) => data.reports.find((report) => report.id === reportId) ?? null);
+
+    await step('Support: signed visit endpoint records players; unsigned requests are rejected', async () => {
+      const url = `${apiBaseUrl}/api/roblox/visits`;
+      const body = JSON.stringify({ players: [{ robloxUserId: r(80), robloxUsername: 'PlayerEighty' }] });
+      const unsigned = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+      assert.equal(unsigned.status, 401);
+
+      const recorded = await apiPost('/api/roblox/visits', {
+        players: [{ robloxUserId: r(80), robloxUsername: 'PlayerEighty' }],
+      });
+      assert.equal(recorded.status, 200);
+      assert.equal(recorded.body.ok, true);
+      assert.equal(recorded.body.recorded, 1);
+
+      const visit = await store.read((data) => data.visits.find((candidate) => candidate.robloxUserId === r(80)) ?? null);
+      assert.ok(visit);
+      assert.equal(visit.robloxUsername, 'PlayerEighty');
+    });
+
+    await step('Support: /report bug posts to the support channel and saves the report', async () => {
+      const before = supportMessages.length;
+      const interaction = await runCommand('report', U.reporter, 'reporter', {
+        subcommand: 'bug',
+        strings: { details: 'The shop button does nothing when I press it.' },
+      });
+      assert.match(lastReplyText(interaction), /Bug report sent/);
+      assert.equal(supportMessages.length, before + 1);
+      const message = supportMessages.at(-1)!;
+      assert.equal(message.channelId, supportChannelId);
+      const text = payloadText({ embeds: message.payload.embeds });
+      assert.match(text, /Bug report/);
+      assert.match(text, /shop button/);
+    });
+
+    await step('Support: /report player rejects a player who has not played the game', async () => {
+      const before = supportMessages.length;
+      const ghost = await runCommand('report', U.reporter, 'reporter', {
+        subcommand: 'player',
+        strings: { player: 'GhostPlayer', reason: 'They were cheating in the game' },
+      });
+      assert.match(lastReplyText(ghost), /has not played the game/i);
+      assert.equal(supportMessages.length, before, 'no support message for a rejected report');
+      const reports = await store.read((data) => data.reports.filter((report) => report.type === 'PLAYER'));
+      assert.equal(reports.length, 0);
+    });
+
+    await step('Support: /report player accepts a player who played the game', async () => {
+      const before = supportMessages.length;
+      const interaction = await runCommand('report', U.reporter, 'reporter', {
+        subcommand: 'player',
+        strings: { player: 'PlayerEighty', reason: 'They were cheating in the game' },
+      });
+      assert.match(lastReplyText(interaction), /Player report sent/);
+      assert.equal(supportMessages.length, before + 1);
+      const message = supportMessages.at(-1)!;
+      const text = payloadText({ embeds: message.payload.embeds });
+      assert.match(text, /Player report/);
+      assert.match(text, /PlayerEighty/);
+      assert.match(text, /Played the game: Yes/);
+
+      const saved = await store.read((data) => data.reports.find((report) => report.type === 'PLAYER') ?? null);
+      assert.ok(saved);
+      assert.equal(saved.robloxUserId, r(80));
+      assert.equal(saved.robloxUsername, 'PlayerEighty');
+    });
+
+    let appealId = '';
+
+    await step('Support: /appeal needs a linked account and an active ban', async () => {
+      const unlinked = await runCommand('appeal', U.looker, 'looker', {
+        strings: { reason: 'I did nothing wrong and want to play again.' },
+      });
+      assert.match(lastReplyText(unlinked), /Link your Roblox account first/i);
+
+      const notBanned = await runCommand('appeal', U.one, 'disco_one', {
+        strings: { reason: 'I did nothing wrong and want to play again.' },
+      });
+      assert.match(lastReplyText(notBanned), /no active ban/i);
+    });
+
+    await step('Support: /ban requires staff, stores an active ban, and the game ban check sees it', async () => {
+      const denied = await runCommand('ban', U.reporter, 'reporter', {
+        strings: { player: 'PlayerOne', reason: 'Exploiting in game' },
+      });
+      assert.match(lastReplyText(denied), /Only support staff can do that/i);
+      assert.equal(await store.read((data) => data.bans.length), 0);
+
+      const staff = { has: () => true };
+      const banned = await runCommand('ban', U.staff, 'staff', {
+        permissions: staff,
+        strings: { player: 'PlayerOne', reason: 'Exploiting in game' },
+      });
+      assert.match(lastReplyText(banned), /Player banned/);
+      assert.match(lastReplyText(banned), /Exploiting in game/);
+
+      const active = await store.read((data) => data.bans.find((ban) => ban.robloxUserId === r(1) && ban.active) ?? null);
+      assert.ok(active);
+
+      const check = await apiPost('/api/roblox/bans/check', { robloxUserId: r(1) });
+      assert.equal(check.status, 200);
+      assert.equal(check.body.banned, true);
+      assert.equal(check.body.ban?.reason, 'Exploiting in game');
+
+      const clean = await apiPost('/api/roblox/bans/check', { robloxUserId: r(2) });
+      assert.equal(clean.status, 200);
+      assert.equal(clean.body.banned, false);
+    });
+
+    await step('Support: a linked banned player can appeal once; the appeal is posted with staff buttons', async () => {
+      const before = supportMessages.length;
+      const interaction = await runCommand('appeal', U.one, 'disco_one', {
+        strings: { reason: 'I am sorry, please remove the ban.' },
+      });
+      assert.match(lastReplyText(interaction), /Ban appeal sent/);
+      assert.equal(supportMessages.length, before + 1);
+      const message = supportMessages.at(-1)!;
+      const text = payloadText({ embeds: message.payload.embeds });
+      assert.match(text, /Ban appeal/);
+      assert.match(text, /Exploiting in game/);
+      assert.match(text, /I am sorry/);
+      assert.equal(message.payload.components?.length, 1, 'appeal message must have staff buttons');
+
+      const saved = await store.read((data) => data.reports.find((report) => report.type === 'APPEAL') ?? null);
+      assert.ok(saved);
+      assert.equal(saved.status, 'OPEN');
+      assert.equal(saved.robloxUserId, r(1));
+      appealId = saved.id;
+
+      const duplicate = await runCommand('appeal', U.one, 'disco_one', {
+        strings: { reason: 'Please, I really want to play again.' },
+      });
+      assert.match(lastReplyText(duplicate), /already have an open ban appeal/i);
+      assert.equal(await store.read((data) => data.reports.filter((report) => report.type === 'APPEAL').length), 1);
+    });
+
+    await step('Support: non-staff cannot approve; staff approval lifts the ban and updates the appeal', async () => {
+      const nonStaff = new FakeButtonInteraction(`support:appeal:approve:${appealId}`, { id: U.reporter, username: 'reporter' }, false);
+      await handleSupportButton(nonStaff as unknown as ButtonInteraction);
+      assert.match(payloadText(nonStaff.replies.at(-1)), /Only support staff/i);
+      assert.equal(nonStaff.updates.length, 0);
+      assert.ok(
+        await store.read((data) => data.bans.find((ban) => ban.robloxUserId === r(1) && ban.active)),
+        'the ban must stay active',
+      );
+
+      const dmsBefore = dmsFor(U.one).length;
+      const staff = new FakeButtonInteraction(`support:appeal:approve:${appealId}`, { id: U.staff, username: 'staff' }, true);
+      await handleSupportButton(staff as unknown as ButtonInteraction);
+      assert.equal(staff.updates.length, 1);
+      assert.match(payloadText({ embeds: staff.updates[0]!.embeds }), /Approved \(ban lifted\)/);
+      assert.equal(staff.updates[0]!.components?.length, 0, 'buttons are removed after a decision');
+
+      const report = await findReport(appealId);
+      assert.equal(report?.status, 'APPROVED');
+      assert.equal(report?.resolvedByDiscordUserId, U.staff);
+      assert.equal(await store.read((data) => data.bans.filter((ban) => ban.robloxUserId === r(1) && ban.active).length), 0);
+
+      const check = await apiPost('/api/roblox/bans/check', { robloxUserId: r(1) });
+      assert.equal(check.body.banned, false);
+
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(dmsFor(U.one).length, dmsBefore + 1, 'the player gets a DM about the decision');
+      assert.match(payloadText(dmsFor(U.one).at(-1)), /ban appeal was approved/i);
+    });
+
+    await step('Support: /unban lifts a ban, and a denied appeal keeps the ban', async () => {
+      const staff = { has: () => true };
+      const banAgain = await runCommand('ban', U.staff, 'staff', {
+        permissions: staff,
+        strings: { player: r(2), reason: 'Second ban reason' },
+      });
+      assert.match(lastReplyText(banAgain), /Player banned/);
+
+      const appeal = await runCommand('appeal', U.two, 'disco_two', {
+        strings: { reason: 'I want to appeal the second ban.' },
+      });
+      assert.match(lastReplyText(appeal), /Ban appeal sent/);
+      const open = await store.read(
+        (data) => data.reports.find((report) => report.type === 'APPEAL' && report.status === 'OPEN') ?? null,
+      );
+      assert.ok(open);
+
+      const deny = new FakeButtonInteraction(`support:appeal:deny:${open.id}`, { id: U.staff, username: 'staff' }, true);
+      await handleSupportButton(deny as unknown as ButtonInteraction);
+      assert.match(payloadText({ embeds: deny.updates[0]!.embeds }), /Denied/);
+      assert.equal((await findReport(open.id))?.status, 'DENIED');
+      assert.ok(
+        await store.read((data) => data.bans.find((ban) => ban.robloxUserId === r(2) && ban.active)),
+        'a denied appeal keeps the ban',
+      );
+
+      const lifted = await runCommand('unban', U.staff, 'staff', {
+        permissions: staff,
+        strings: { player: 'PlayerTwo', reason: 'Staff manual unban' },
+      });
+      assert.match(lastReplyText(lifted), /Ban lifted/);
+      assert.equal(await store.read((data) => data.bans.filter((ban) => ban.robloxUserId === r(2) && ban.active).length), 0);
+
+      const check = await apiPost('/api/roblox/bans/check', { robloxUserId: r(2) });
+      assert.equal(check.body.banned, false);
     });
 
     // =======================================================================

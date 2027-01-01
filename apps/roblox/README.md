@@ -48,6 +48,7 @@ A floating **Account Link** button appears in the top-right corner. It opens the
 
 - **I have a code from Discord** (Method 1): run `/link` in Discord, type the 8-character code into the text box, then press **Link** (or press Enter in the box). The panel shows the result, for example "Success! This Roblox account is now linked to @name." or an error such as "That code has expired. Request a new code and try again."
 - **Get code for Discord** (Method 2): press **Get code**. The panel shows a code and the hint `In Discord, run /verify CODE within 5 minutes.` The code box is selectable and copyable. Run `/verify` with that code in Discord. The Discord bot confirms the link in its reply.
+- **Ban appeal**: when the player joins, the server asks the API if the account is banned. If it is, the panel opens on its own and shows a red **Ban appeal** box with the ban reason. The player must link their Discord account and run `/appeal` in Discord. The box stays hidden for players who are not banned.
 
 The panel is built by code, so there is no separate model or image asset to import. It resets with `ResetOnSpawn = false`, scales down on small screens, and creates itself again if the player respawns.
 
@@ -55,7 +56,11 @@ The panel is built by code, so there is no separate model or image asset to impo
 
 ### `LinkServer.server.lua` (server Script)
 
-- Creates two `RemoteFunction` objects in `ReplicatedStorage/LinkRemotes`: `RequestCode` and `SubmitCode`. The server creates them; clients cannot replace them.
+- Creates three `RemoteFunction` objects in `ReplicatedStorage/LinkRemotes`: `RequestCode`, `SubmitCode` and `GetBanStatus`. The server creates them; clients cannot replace them.
+- On join (and for players already in the server at start):
+  - Sends a signed `POST /api/roblox/visits` with the player's `UserId` and username. The API uses this to verify player reports.
+  - Sends a signed `POST /api/roblox/bans/check` with the player's `UserId`.
+  - `GetBanStatus.OnServerInvoke(player)` returns `{ ok = true, banned, reason, bannedAt }`. It waits up to 6 seconds if the check is still running. It never returns a ban list or secret.
 - `RequestCode.OnServerInvoke(player)`:
   - Enforces a 3-second cooldown and at most 3 code requests per minute per player.
   - Calls `POST /api/roblox/codes` with `robloxUserId = tostring(player.UserId)` and the username from `Players:GetNameFromUserIdAsync(player.UserId)` (fallback: `player.Name`).
@@ -75,7 +80,7 @@ Pure Luau SHA-256 and HMAC-SHA256 (uses the built-in `bit32` library). The outpu
 
 ### `LinkGui.client.lua` (LocalScript)
 
-Builds the `AccountLinkGui` ScreenGui and calls only `RequestCode` and `SubmitCode`. It has no secret, no API URL and no UserId logic. Remote errors and lost connections become normal on-screen messages. Buttons are disabled while a request is running, so a double click cannot send two requests.
+Builds the `AccountLinkGui` ScreenGui and calls only `RequestCode`, `SubmitCode` and `GetBanStatus`. It has no secret, no API URL and no UserId logic. Remote errors and lost connections become normal on-screen messages. Buttons are disabled while a request is running, so a double click cannot send two requests. When `GetBanStatus` reports a ban, the panel opens and shows the Ban appeal box.
 
 ## Security checklist before publishing
 
@@ -87,7 +92,7 @@ Builds the `AccountLinkGui` ScreenGui and calls only `RequestCode` and `SubmitCo
 
 ## Local testing with Roblox Studio
 
-1. Start PostgreSQL, run the migration, and start the API and bot (`npm run api:dev`, `npm run bot:dev`).
+1. Start the API and bot (`npm run dev`). No database is needed; data is saved in `data/db.json`.
 2. In Studio, set `ApiBaseUrl = http://localhost:3000` and `ApiSecret` to your local `ROBLOX_API_SECRET`.
 3. Press **Play** (F5). Open the Account Link panel.
 4. Method 1: run `/link` in Discord, type the code in the panel, press **Link**. Check the panel, the edited `/link` reply, and the DM.

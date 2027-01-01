@@ -4,6 +4,7 @@ A complete account linking system for a Roblox game and a Discord server.
 
 - **No Roblox OAuth.** No Roblox passwords. No Roblox cookies. No browser login.
 - **Two linking methods**: Discord → Roblox and Roblox → Discord.
+- **Support bot**: bug reports, player reports (checks the player played the game), game bans and ban appeals in Discord.
 - **Backend**: Node.js, TypeScript, Express 5, discord.js 14.
 - **Storage**: one JSON file (`data/db.json`). No database server to install or pay for.
 - **Roblox side**: real Luau scripts (server Script, HMAC ModuleScript, LocalScript GUI) using `HttpService`.
@@ -22,11 +23,12 @@ A complete account linking system for a Roblox game and a Discord server.
 7. [Running the system](#running-the-system)
 8. [Manual test with the game-server simulator](#manual-test-with-the-game-server-simulator)
 9. [Automated tests](#automated-tests)
-10. [API reference](#api-reference)
-11. [Data file](#data-file)
-12. [Security notes](#security-notes)
-13. [Deployment](#deployment)
-14. [Troubleshooting](#troubleshooting)
+10. [Support reports and ban appeals](#support-reports-and-ban-appeals)
+11. [API reference](#api-reference)
+12. [Data file](#data-file)
+13. [Security notes](#security-notes)
+14. [Deployment](#deployment)
+15. [Troubleshooting](#troubleshooting)
 
 ---
 
@@ -75,6 +77,39 @@ In both methods:
 | `/whois USER` | View a Discord user's linked Roblox account. |
 | `/roblox` | View your own linked Roblox profile. |
 | `/linkstatus` | Check if you are linked, or if you have an active `/link` code. |
+| `/report bug DETAILS` | Report a bug to the support channel. |
+| `/report player PLAYER REASON` | Report a player. `PLAYER` is a Roblox username or User ID. The bot checks the player has played the game. |
+| `/appeal REASON` | Appeal a game ban. Your Discord account must be linked to the banned Roblox account. |
+| `/ban PLAYER REASON` | Ban a Roblox player from the game (support staff only). |
+| `/unban PLAYER [REASON]` | Lift a game ban (support staff only). |
+
+---
+
+## Support reports and ban appeals
+
+Set `SUPPORT_CHANNEL_ID` in `.env` to the text channel where reports and appeals go. Without it, `/report` and `/appeal` show a setup message and save nothing. Optional: set `SUPPORT_STAFF_ROLE_ID` to a role that can use `/ban`, `/unban` and the appeal buttons. Members with **Manage Messages** or **Manage Server** can always do this.
+
+### Bug reports
+
+Run `/report bug` with the details. The bot saves the report and posts an embed in the support channel with the reporter and the report ID. The user gets an ephemeral confirmation.
+
+### Player reports
+
+Run `/report player` with a Roblox username or User ID and the reason.
+
+- The API records a visit when a player joins the game. `LinkServer.server.lua` sends a signed `POST /api/roblox/visits` request for each player. A linked Roblox account also counts as played, because links are created in the game.
+- If the player is not in the visit list (and not linked), the bot refuses the report with "That player has not played the game." Nothing is saved or posted.
+- If the player is in the list, the embed shows the Roblox profile, User ID and when the player was last seen.
+- Players who played before you added this version are recorded the next time they join. You can also use the Roblox User ID, which works for any recorded player.
+
+### Bans, the game check and appeals
+
+1. Staff ban a player with `/ban PLAYER REASON`. `PLAYER` can be a Roblox username or User ID. The ban is saved in the data file. Staff can lift it with `/unban`.
+2. When a player joins, `LinkServer` sends a signed `POST /api/roblox/bans/check` request with the server-side `player.UserId`.
+3. If the API says the account is banned, the in-game **Account Link** panel opens on its own and shows a **Ban appeal** box with the ban reason and these steps: link your Discord account, join Discord, run `/appeal`.
+4. `/appeal REASON` requires a linked Discord account. The bot finds the linked Roblox account and checks for an active ban. No link means "Link your Roblox account first." No active ban means "The linked Roblox account has no active ban." One open appeal per ban is allowed.
+5. The appeal is posted in the support channel with **Approve appeal** and **Deny appeal** buttons. Only support staff can press them.
+6. **Approve** lifts the ban and marks the appeal approved. **Deny** keeps the ban and marks the appeal denied. The embed updates, the buttons are removed, and the player gets a DM (best effort). The game sees the new state on the next ban check.
 
 ---
 
@@ -90,13 +125,15 @@ In both methods:
 │   │       └── server.ts                 Entry point (start, graceful shutdown)
 │   ├── bot/                              discord.js bot
 │   │   └── src/
-│   │       ├── commands/                 link, verify, unlink, whois, roblox, linkstatus
+│   │       ├── commands/                 link, verify, unlink, whois, roblox, linkstatus, report, appeal, ban, unban
 │   │       ├── deployCommands.ts         CLI to register the slash commands
 │   │       ├── registerCommands.ts       Registers the slash commands with Discord
 │   │       ├── index.ts                  Bot entry point (gateway + notification server)
 │   │       ├── notifications.ts          Confirmation edit + DM
 │   │       ├── notifyServer.ts           Internal HTTP endpoint called by the API
 │   │       ├── pendingLinks.ts           Remembers `/link` replies for editing
+│   │       ├── support.ts                Support channel, staff check, embed builders
+│   │       ├── supportInteractions.ts    Approve/Deny buttons for ban appeals
 │   │       ├── store.ts                  Shared JSON data store
 │   │       └── limiters.ts               Bot rate limits
 │   └── roblox/
@@ -117,6 +154,7 @@ In both methods:
 │           ├── errors.ts                 LinkError with HTTP status mapping
 │           ├── store.ts                  JSON file store (lock, atomic write)
 │           ├── linkingService.ts         Link/code operations
+│           ├── supportService.ts         Visits, reports, bans and appeals
 │           ├── robloxAuth.ts             HMAC signing + verification + nonce store
 │           ├── rateLimit.ts              Fixed-window rate limiter
 │           └── logger.ts                 JSON-line logger
@@ -124,7 +162,7 @@ In both methods:
 │   ├── dev.ts                            One-command start: build, API, bot
 │   └── simulateGameServer.ts             CLI stand-in for the Roblox game server
 ├── tests/
-│   ├── e2e.ts                            End-to-end workflow test (36 checks)
+│   ├── e2e.ts                            End-to-end workflow test (45 checks)
 │   ├── setupTestEnv.ts                   Points tests at data/e2e-test.json
 │   ├── tsconfig.json
 │   └── lua/                              Luau test vectors + signature helper
@@ -170,6 +208,8 @@ Fill in `.env`:
 | `DISCORD_TOKEN` | yes | Bot token from the Discord Developer Portal. |
 | `DISCORD_CLIENT_ID` | yes | Application ID from the Discord Developer Portal. |
 | `DISCORD_GUILD_ID` | no | If set, slash commands are registered in this server only (instant). If empty, they are registered globally (can take up to one hour). |
+| `SUPPORT_CHANNEL_ID` | no* | Text channel ID for `/report` and `/appeal` posts. *Required to use the support commands. |
+| `SUPPORT_STAFF_ROLE_ID` | no | Role ID that can use `/ban`, `/unban` and appeal buttons. Discord moderators (Manage Messages or Manage Server) can also use them. |
 | `DATA_FILE` | no (`data/db.json`) | Path of the JSON data file. |
 | `LOG_LEVEL` | no (`info`) | `debug`, `info`, `warn` or `error`. Logs are JSON lines. |
 
@@ -293,9 +333,9 @@ npm run test:e2e
 
 This runs `tests/e2e.ts` against the real Express API, the real bot command handlers, the real bot notification server and a real JSON data file (`data/e2e-test.json`). Only the Discord transport is faked: slash commands run through fake interaction objects and DMs are captured in memory. Real link data in `data/db.json` is not touched. **The test clears `data/e2e-test.json` first** — do not point `DATA_FILE` at production data when you run it.
 
-The 36 checks cover:
+The 45 checks cover:
 
-- All six command definitions and their options.
+- All ten command definitions and their options.
 - Method 1 end to end: `/link` → signed `POST /api/roblox/link` → saved link → edited reply and DM → `/roblox`, `/whois`, `/linkstatus`.
 - Method 2 end to end: signed `POST /api/roblox/codes` → `/verify` → saved link → command replies.
 - Invalid codes, wrong-direction codes, expired codes, reused codes and replaced codes.
@@ -305,6 +345,7 @@ The 36 checks cover:
 - Input validation and 404/health responses.
 - Rate limits for `/link`, `/verify`, API code requests and API link attempts.
 - Concurrency: the same code used twice at once, two Discord users linking the same Roblox account at once, one Discord user verifying two Roblox codes at once. Each race links exactly once and the losing request changes nothing.
+- Support: signed player visit recording, bug reports, player reports that reject a player who has not played, player reports that accept a player who has played, ban checks, staff-only bans and unbans, appeal rules (linked account, active ban, one open appeal), staff approval and denial, and the decision DM.
 - Notification edge cases: closed DMs and the internal endpoint's secret and input checks.
 - Roblox Lua: `Hmac.lua` against SHA-256/HMAC-SHA256 test vectors and a Lua-produced signature accepted by the real API.
 
@@ -383,6 +424,39 @@ Error responses have this shape:
 
 `429` responses include a `Retry-After` header (seconds).
 
+### `POST /api/roblox/visits` (signed)
+
+Records that players joined the game. Used by `/report player` to check that the reported player has played.
+
+Request body:
+
+```json
+{ "players": [{ "robloxUserId": "123456789", "robloxUsername": "Builderman" }] }
+```
+
+`players` must have 1 to 100 entries. Rejoining updates the last-seen time.
+
+Responses:
+
+- `200`: `{ "ok": true, "recorded": 1 }`
+- `400 INVALID_INPUT`, `401 UNAUTHORIZED`
+
+### `POST /api/roblox/bans/check` (signed)
+
+Checks if a Roblox account has an active game ban. The game server sends the server-side `player.UserId`.
+
+Request body:
+
+```json
+{ "robloxUserId": "123456789" }
+```
+
+Responses:
+
+- `200` (banned): `{ "ok": true, "banned": true, "ban": { "id": "…", "reason": "Exploiting", "bannedAt": "…" } }`
+- `200` (not banned): `{ "ok": true, "banned": false, "ban": null }`
+- `400 INVALID_INPUT`, `401 UNAUTHORIZED`
+
 ### Request signing
 
 Headers:
@@ -425,7 +499,7 @@ Response: `{ "ok": true, "replyEdited": true, "dmSent": true }`. Keep this port 
 
 ## Data file
 
-All links and codes are saved in one JSON file. Default: `data/db.json` (set `DATA_FILE` to change it). The folder and file are created automatically.
+All links, codes, support reports, player visits and bans are saved in one JSON file. Default: `data/db.json` (set `DATA_FILE` to change it). The folder and file are created automatically. Older files without `reports`, `visits` or `bans` are read as empty lists.
 
 ```json
 {
@@ -453,10 +527,16 @@ All links and codes are saved in one JSON file. Default: `data/db.json` (set `DA
       "usedAt": null,
       "createdAt": "2027-01-01T12:00:00.000Z"
     }
-  ]
+  ],
+  "reports": [],
+  "visits": [],
+  "bans": []
 }
 ```
 
+- `reports` holds bug reports, player reports and ban appeals, with status `OPEN`, `APPROVED` or `DENIED`.
+- `visits` holds each Roblox player seen in the game, with first and last seen time.
+- `bans` holds game bans. Each ban has an `active` flag; lifting a ban keeps the record with `active: false`.
 - The plain code is never saved. Only its SHA-256 hash is stored.
 - The API and the bot are separate processes, so every change takes a lock file (`data/db.json.lock`), re-reads the file, checks the rules and writes the new file with an atomic rename. If a check fails, the file is not changed. A crash leaves the old file intact. A lock left by a crashed process is removed after 15 seconds.
 - `data/db.json` is in `.gitignore`. Do not commit it: it holds Discord and Roblox account IDs, and a `git pull` would overwrite changes made by the bot. Back it up by copying the file.
@@ -468,11 +548,12 @@ All links and codes are saved in one JSON file. Default: `data/db.json` (set `DA
 
 - **No OAuth, passwords or cookies.** The Roblox side only sends the server-side `UserId` and username.
 - **UserId trust.** `LinkServer.server.lua` ignores any UserId from the client. `SubmitCode` accepts only a code string; the identity comes from the `Player` argument that Roblox passes to `OnServerInvoke`.
-- **Secrets stay server-side.** `ROBLOX_API_SECRET` lives in the server Script's attributes (or its constants) and is never replicated. `LinkGui.client.lua` has no secrets and only calls two RemoteFunctions. `BOT_INTERNAL_SECRET` and `DISCORD_TOKEN` exist only in the API/bot environment.
+- **Secrets stay server-side.** `ROBLOX_API_SECRET` lives in the server Script's attributes (or its constants) and is never replicated. `LinkGui.client.lua` has no secrets and only calls three RemoteFunctions (`RequestCode`, `SubmitCode`, `GetBanStatus`). `BOT_INTERNAL_SECRET` and `DISCORD_TOKEN` exist only in the API/bot environment.
 - **Request authentication.** HMAC-SHA256 over method, path, timestamp, nonce and raw body; constant-time comparison; 5-minute timestamp window; one-time nonces.
 - **Codes.** 8 characters from a 31-character unambiguous alphabet (about 39 bits), generated with `crypto.randomInt`, stored only as SHA-256 hashes, expire after 5 minutes, work once, and are bound to a direction and one account.
 - **Duplicates.** Checks and insert happen in one locked write, so two requests cannot link the same account.
-- **Rate limits.** `/link`: 5 per minute per Discord user. `/verify`: 10 per minute per Discord user. API code requests: 5 per minute per Roblox account. API link attempts: 10 per minute per Roblox account. The Roblox server Script also enforces a 3-second cooldown and 3 code requests per minute per player.
+- **Rate limits.** `/link`: 5 per minute per Discord user. `/verify`: 10 per minute per Discord user. `/report`: 5 per 10 minutes per Discord user. `/appeal`: 3 per 10 minutes per Discord user. API code requests: 5 per minute per Roblox account. API link attempts: 10 per minute per Roblox account. The Roblox server Script also enforces a 3-second cooldown and 3 code requests per minute per player.
+- **Support safety.** Reports, appeals, visits and ban checks use the same signed-channel rules. Only support staff can ban, unban, or press appeal buttons. `/appeal` requires a linked Discord account and an active ban on the linked Roblox account. Player reports are refused when the player has never been seen in the game.
 - **Input validation.** The API and bot validate all input; usernames are limited to letters, digits and underscores; embed text is markdown-escaped.
 - **Logs.** JSON lines with request method, path, status and duration, plus link events. Bodies, codes and secrets are never logged.
 - **Errors.** Expected failures use `LinkError` with a safe message. Unexpected errors return a generic `500` and are logged with a stack trace.
@@ -512,6 +593,8 @@ The system has two processes: the **API** and the **bot**. They share `data/db.j
    DISCORD_TOKEN=<bot token>
    DISCORD_CLIENT_ID=<application id>
    # DISCORD_GUILD_ID=<guild id>   optional, instant command registration
+   SUPPORT_CHANNEL_ID=<support channel id>
+   # SUPPORT_STAFF_ROLE_ID=<role id> optional, staff role for bans and appeals
    # DATA_FILE=data/db.json         optional
    LOG_LEVEL=info
    ```
@@ -567,6 +650,11 @@ Copy `data/db.json`. It holds all links. Links survive any restart or redeploy a
 | Symptom | Cause and fix |
 | ------- | ------------- |
 | `[dev] DATABASE_URL is not set` | This message is from an old version. Update the code (`git pull`), then start again. The current version needs no database. |
+| `/report` or `/appeal` says "Support reports are not set up yet" | Set `SUPPORT_CHANNEL_ID` to a text channel ID the bot can post in, then restart the bot. |
+| `/report player` says "That player has not played the game" | No visit is recorded for that player. The player must join the game after this version is installed, or the player must be linked. Use the Roblox User ID or exact username. |
+| "Only support staff can do that" | Give the member the `SUPPORT_STAFF_ROLE_ID` role, or the Discord **Manage Messages** / **Manage Server** permission. |
+| In-game ban panel does not open for a banned player | The game server must have the latest `LinkServer` and `LinkGui` scripts, and the ban must be active. Check the server output for `[AccountLink]` warnings and test `POST /api/roblox/bans/check`. |
+| Player is banned but in-game panel says they are not | The ban check runs when the player joins. Rejoin after the ban is created, and make sure the API data file is the same one used by the bot. |
 | Roblox panel: "Account linking is not available right now." | `LinkServer` is not configured. Add the `ApiBaseUrl` and `ApiSecret` attributes (secret ≥ 32 characters). Check the server output for the `[AccountLink]` warning. |
 | Roblox panel: "Could not reach the linking server." | In Studio: enable **Allow HTTP Requests** and check the API is running. In a live game: the URL must be public `https://`. Check the API URL and the reverse proxy. |
 | API returns `401 UNAUTHORIZED` for every Roblox request | `ApiSecret` on `LinkServer` does not equal `ROBLOX_API_SECRET`, or the server clock is more than 5 minutes off. Check the API log field `reason` (`bad_signature`, `expired`, `replay`, `missing_headers`). |

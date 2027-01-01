@@ -14,6 +14,9 @@ const botEnvSchema = discordCredsSchema.extend({
   BOT_INTERNAL_SECRET: z.string().min(32, 'BOT_INTERNAL_SECRET must be at least 32 characters'),
   BOT_NOTIFY_PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   BOT_NOTIFY_HOST: z.string().min(1).default('127.0.0.1'),
+  // Optional so the bot still starts when support features are not set up yet.
+  SUPPORT_CHANNEL_ID: z.union([snowflake, z.literal('')]).optional(),
+  SUPPORT_STAFF_ROLE_ID: z.union([snowflake, z.literal('')]).optional(),
 });
 
 function formatIssues(issues: { path: PropertyKey[]; message: string }[]): string {
@@ -31,6 +34,8 @@ export interface BotConfig extends DeployConfig {
   notifyHost: string;
   notifyPort: number;
   notifySecret: string;
+  supportChannelId: string | null;
+  supportStaffRoleId: string | null;
 }
 
 function normalizeGuildId(value: string | undefined): string | null {
@@ -64,5 +69,7 @@ export function loadBotConfig(env: NodeJS.ProcessEnv = process.env): BotConfig {
     notifyHost: data.BOT_NOTIFY_HOST,
     notifyPort: data.BOT_NOTIFY_PORT,
     notifySecret: data.BOT_INTERNAL_SECRET,
+    supportChannelId: normalizeGuildId(data.SUPPORT_CHANNEL_ID),
+    supportStaffRoleId: normalizeGuildId(data.SUPPORT_STAFF_ROLE_ID),
   };
 }
