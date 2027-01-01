@@ -106,7 +106,7 @@ Run `/report player` with a Roblox username or User ID and the reason.
 
 1. Staff ban a player with `/ban PLAYER REASON`. `PLAYER` can be a Roblox username or User ID. The ban is saved in the data file. Staff can lift it with `/unban`.
 2. When a player joins, `LinkServer` sends a signed `POST /api/roblox/bans/check` request with the server-side `player.UserId`.
-3. If the API says the account is banned, the in-game **Account Link** panel opens on its own and shows a **Ban appeal** box with the ban reason and these steps: link your Discord account, join Discord, run `/appeal`.
+3. If the API says the account is banned, `LinkServer` kicks the player by default with the `BanKickMessage` text. The default text is an error-style message that does not say "banned" and tells the player to join Discord, link their account, and run `/appeal`. Change `BanKickMessage` (string attribute on `LinkServer`) to set your own text. Set `KickOnBan` (boolean attribute) to `false` to keep the player in the game and show the in-game **Ban appeal** panel instead.
 4. `/appeal REASON` requires a linked Discord account. The bot finds the linked Roblox account and checks for an active ban. No link means "Link your Roblox account first." No active ban means "The linked Roblox account has no active ban." One open appeal per ban is allowed.
 5. The appeal is posted in the support channel with **Approve appeal** and **Deny appeal** buttons. Only support staff can press them.
 6. **Approve** lifts the ban and marks the appeal approved. **Deny** keeps the ban and marks the appeal denied. The embed updates, the buttons are removed, and the player gets a DM (best effort). The game sees the new state on the next ban check.
@@ -252,6 +252,7 @@ Full details are in [apps/roblox/README.md](apps/roblox/README.md). Short versio
 2. Select `LinkServer` in the Explorer. In **Properties → Attributes**, add:
    - `ApiBaseUrl` (string): `http://localhost:3000` for Studio testing, or your public `https://...` URL for a published game.
    - `ApiSecret` (string): the exact value of `ROBLOX_API_SECRET`.
+   - Optional: `BanKickMessage` (string) for the kick message banned players see, and `KickOnBan` (boolean, default true) to kick them or show the in-game ban appeal panel.
    - The secret exists only in this server Script. It never replicates to clients.
 3. **Game Settings → Security → Allow HTTP Requests**: turn on. (The server Script also prints a warning at start-up if the configuration is missing.)
 4. Play the game (or start a Studio test). A floating **Account Link** button appears. Open it to use either method.

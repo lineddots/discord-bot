@@ -42,6 +42,15 @@ local DEFAULT_API_SECRET = ""
 local MIN_SECONDS_BETWEEN_REQUESTS = 3
 local MAX_CODE_REQUESTS_PER_MINUTE = 3
 
+-- When a player is banned, kick them by default with an error-style message
+-- that does not say "banned" and tells them how to appeal in Discord.
+-- Change the text with the BanKickMessage attribute (string).
+-- Set the KickOnBan attribute (boolean) to false to keep the player in the game
+-- and show the in-game Ban appeal panel instead.
+local DEFAULT_BAN_KICK_MESSAGE = "Error: You cannot join this game right now. If you think this is a mistake, join our Discord server, link your Roblox account, and run /appeal."
+local BAN_KICK_MESSAGE = tostring(script:GetAttribute("BanKickMessage") or DEFAULT_BAN_KICK_MESSAGE)
+local KICK_ON_BAN = script:GetAttribute("KickOnBan") ~= false
+
 local function trimTrailingSlashes(value)
 	return (string.gsub(value, "/+$", ""))
 end
@@ -238,11 +247,18 @@ local function checkBan(player)
 	end
 
 	local banInfo = type(result.ban) == "table" and result.ban or nil
+	local banned = result.banned == true
 	banStatus[player] = {
-		banned = result.banned == true,
+		banned = banned,
 		reason = banInfo and banInfo.reason or nil,
 		bannedAt = banInfo and banInfo.bannedAt or nil,
 	}
+
+	if banned and KICK_ON_BAN then
+		pcall(function()
+			player:Kick(BAN_KICK_MESSAGE)
+		end)
+	end
 end
 
 -- The client asks for the ban state. Wait briefly if the check is still running.

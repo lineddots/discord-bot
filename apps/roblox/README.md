@@ -38,7 +38,10 @@ This folder contains the Roblox scripts for the linking system. They use `HttpSe
    - `ApiBaseUrl` — type **string**. Use `http://localhost:3000` for Studio on the same machine as the API. Use your public `https://...` URL for live games.
    - `ApiSecret` — type **string**. Paste the value of `ROBLOX_API_SECRET` from the API `.env`. It must be at least 32 characters.
 3. Open **Home → Game Settings → Security** and turn on **Allow HTTP Requests**.
-4. Play the game. The server output shows `[AccountLink] Linking server ready. API: ...` when the configuration is valid.
+4. Optional ban settings on `LinkServer` (attributes):
+   - `BanKickMessage` (string): the kick message for banned players. It must be a string. The default is an error-style message that does not say "banned" and tells the player to link their account and run `/appeal` in Discord.
+   - `KickOnBan` (boolean): default `true`. Banned players are kicked when they join. Set it to `false` to keep them in the game and show the in-game **Ban appeal** panel instead.
+5. Play the game. The server output shows `[AccountLink] Linking server ready. API: ...` when the configuration is valid.
 
 For a quick test you can also edit `DEFAULT_API_BASE_URL` / `DEFAULT_API_SECRET` at the top of `LinkServer.server.lua`. Do not commit a real secret, and use the attributes for production.
 
@@ -48,7 +51,7 @@ A floating **Account Link** button appears in the top-right corner. It opens the
 
 - **I have a code from Discord** (Method 1): run `/link` in Discord, type the 8-character code into the text box, then press **Link** (or press Enter in the box). The panel shows the result, for example "Success! This Roblox account is now linked to @name." or an error such as "That code has expired. Request a new code and try again."
 - **Get code for Discord** (Method 2): press **Get code**. The panel shows a code and the hint `In Discord, run /verify CODE within 5 minutes.` The code box is selectable and copyable. Run `/verify` with that code in Discord. The Discord bot confirms the link in its reply.
-- **Ban appeal**: when the player joins, the server asks the API if the account is banned. If it is, the panel opens on its own and shows a red **Ban appeal** box with the ban reason. The player must link their Discord account and run `/appeal` in Discord. The box stays hidden for players who are not banned.
+- **Ban appeal**: when the player joins, the server asks the API if the account is banned. By default the server then kicks the player with the `BanKickMessage` text (error-style, no word "banned", with `/appeal` steps). If `KickOnBan` is `false`, the player stays in the game and the panel opens on its own with a red **Ban appeal** box that shows the ban reason and the `/appeal` steps.
 
 The panel is built by code, so there is no separate model or image asset to import. It resets with `ResetOnSpawn = false`, scales down on small screens, and creates itself again if the player respawns.
 
@@ -60,6 +63,7 @@ The panel is built by code, so there is no separate model or image asset to impo
 - On join (and for players already in the server at start):
   - Sends a signed `POST /api/roblox/visits` with the player's `UserId` and username. The API uses this to verify player reports.
   - Sends a signed `POST /api/roblox/bans/check` with the player's `UserId`.
+  - If the account is banned and `KickOnBan` is not `false`, calls `player:Kick(BAN_KICK_MESSAGE)`.
   - `GetBanStatus.OnServerInvoke(player)` returns `{ ok = true, banned, reason, bannedAt }`. It waits up to 6 seconds if the check is still running. It never returns a ban list or secret.
 - `RequestCode.OnServerInvoke(player)`:
   - Enforces a 3-second cooldown and at most 3 code requests per minute per player.
